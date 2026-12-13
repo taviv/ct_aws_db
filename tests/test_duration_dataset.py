@@ -209,3 +209,38 @@ def test_cli_against_local_snapshot(tmp_path):
     assert (out_dir / "phase3_completed.parquet").exists()
     assert (out_dir / "summary.json").exists()
     assert store.get_json(duration_dataset.PREFIX + "summary.json")["rows"] == 3
+
+
+def test_cli_handles_snapshot_without_condition_codes(tmp_path):
+    data_dir = tmp_path / "data"
+    out_dir = tmp_path / "dataset"
+    store = LocalStore(data_dir)
+    con = duckdb.connect()
+    _seed_db(con)
+    tables = {}
+    for table in ("studies", "study_locations"):
+        p = tmp_path / f"{table}.parquet"
+        con.execute(f"COPY {table} TO '{p}' (FORMAT parquet)")
+        key = f"curated/r0/{table}/data.parquet"
+        store.upload(p, key)
+        tables[table] = key
+    store.put_json(CURRENT_KEY, {"run_id": "r0", "tables": tables})
+    con.close()
+
+    script = Path(__file__).resolve().parents[1] / "scripts" / "extract_phase3_duration_dataset.py"
+    res = subprocess.run(
+        [sys.executable, str(script), "--data", str(data_dir), "--out", str(out_dir)],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert "3 completed PHASE3 trials" in res.stdout
+    assert json.loads((out_dir / "summary.json").read_text())["coded_rows"] == 0
+
+    fail = subprocess.run(
+        [sys.executable, str(script), "--data", str(data_dir), "--out", str(out_dir), "--coded-only"],
+        capture_output=True,
+        text=True,
+    )
+    assert fail.returncode != 0
+    assert "study_condition_codes" in fail.stderr

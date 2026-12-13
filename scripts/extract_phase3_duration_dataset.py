@@ -69,14 +69,28 @@ def main() -> None:
     if current is None:
         sys.exit("No published snapshot yet (curated/CURRENT.json)")
 
+    has_codes = "study_condition_codes" in current["tables"]
+    if not has_codes and args.coded_only:
+        sys.exit("The snapshot has no study_condition_codes yet: run `make reference` first")
+
     out_dir = Path(args.out)
     with tempfile.TemporaryDirectory(prefix="ct-phase3-duration-") as tmp:
         work = Path(tmp)
-        for table in duration_dataset.TABLES:
+        present = [t for t in duration_dataset.TABLES if t in current["tables"]]
+        for table in present:
             store.download(current["tables"][table], work / "snapshot" / table / "data.parquet")
         con = connect(work)
         try:
-            attach_snapshot(con, work / "snapshot", list(duration_dataset.TABLES))
+            attach_snapshot(con, work / "snapshot", present)
+            if not has_codes:
+                print(
+                    "Note: snapshot has no study_condition_codes yet; exporting without ICD-10-CM chapters.",
+                    file=sys.stderr,
+                )
+                con.execute(
+                    "CREATE TEMP TABLE study_condition_codes ("
+                    "nct_id VARCHAR, code_system VARCHAR, code VARCHAR, icd10_chapter INTEGER, match_type VARCHAR)"
+                )
             summary = duration_dataset.write_dataset(
                 con,
                 out_dir,
