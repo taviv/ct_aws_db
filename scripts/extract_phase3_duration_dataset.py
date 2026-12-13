@@ -1,13 +1,13 @@
 #!/usr/bin/env python3
 """
-Extract a completed Phase 3 clinical trials dataset for predicting duration in days (``duration_days``):
+Extract a Phase 3 clinical trials dataset for predicting duration in days (``duration_days``):
 
   make phase3-duration-dataset
   python scripts/extract_phase3_duration_dataset.py --data ./local/data --out phase3_duration_dataset
 
 Reads the current curated snapshot (read-only by default) and writes:
-  - <out>/phase3_completed.csv
-  - <out>/phase3_completed.parquet
+  - <out>/phase3_duration.csv
+  - <out>/phase3_duration.parquet
   - <out>/summary.json
 
 Pass --upload to also copy those files to analysis/phase3_duration/ in the data store.
@@ -49,11 +49,15 @@ def main() -> None:
         default=",".join(duration_dataset.DEFAULT_PHASES),
         help="comma-separated phase_group values (default: PHASE3; e.g. PHASE3,PHASE2/PHASE3)",
     )
+    ap.add_argument(
+        "--status",
+        help="optional comma-separated overall_status values to keep (default: all statuses)",
+    )
     ap.add_argument("--coded-only", action="store_true", help="drop trials without an ICD-10-CM chapter")
     ap.add_argument(
-        "--include-estimated-dates",
+        "--actual-dates-only",
         action="store_true",
-        help="keep trials whose start_date_type or completion_date_type is ESTIMATED",
+        help="keep only trials with positive duration and non-ESTIMATED start/completion dates",
     )
     ap.add_argument("--out", default="phase3_duration_dataset", help="output directory")
     ap.add_argument(
@@ -74,6 +78,7 @@ def main() -> None:
     )
     args = ap.parse_args()
     phases = duration_dataset.normalize_phases(args.phase)
+    statuses = duration_dataset.normalize_statuses(args.status)
 
     store = open_data(args)
     current = store.get_json(CURRENT_KEY)
@@ -106,8 +111,9 @@ def main() -> None:
                 con,
                 out_dir,
                 phases=phases,
+                statuses=statuses,
                 coded_only=args.coded_only,
-                include_estimated_dates=args.include_estimated_dates,
+                actual_dates_only=args.actual_dates_only,
                 run_id=current["run_id"],
             )
             audit_counts = (
@@ -124,8 +130,8 @@ def main() -> None:
 
     if args.upload:
         for name, ctype in (
-            ("phase3_completed.csv", "text/csv"),
-            ("phase3_completed.parquet", "application/octet-stream"),
+            ("phase3_duration.csv", "text/csv"),
+            ("phase3_duration.parquet", "application/octet-stream"),
             ("summary.json", "application/json"),
         ):
             key = duration_dataset.PREFIX + name
@@ -136,15 +142,17 @@ def main() -> None:
     pct = (100.0 * coded / rows) if rows else 0.0
     parsed_outcomes = rows - summary["missing"]["primary_outcome_max_days"]
     outcome_pct = (100.0 * parsed_outcomes / rows) if rows else 0.0
-    print(f"Snapshot {current['run_id']}: {rows:,} completed {', '.join(summary['phases'])} trials")
+    print(f"Snapshot {current['run_id']}: {rows:,} {', '.join(summary['phases'])} trials")
     print(f"  ICD-10-CM coded: {coded:,} ({pct:.1f}%), multi-chapter: {summary['multi_chapter_rows']:,}")
     print(f"  primary_outcome_max_days parsed: {parsed_outcomes:,} ({outcome_pct:.1f}%)")
     if summary["duration_days"]:
         d = summary["duration_days"]
-        print(f"  duration_days: median {d['median']:.0f} (IQR {d['p25']:.0f}–{d['p75']:.0f}, max {d['max']:,})")
+        print(
+            f"  duration_days ({summary['rows_with_duration']:,} non-null): "
+            f"median {d['median']:.0f} (IQR {d['p25']:.0f}–{d['p75']:.0f}, max {d['max']:,})"
+        )
     print(
-        f"  wrote {out_dir / 'phase3_completed.csv'}, {out_dir / 'phase3_completed.parquet'}, "
-        f"{out_dir / 'summary.json'}"
+        f"  wrote {out_dir / 'phase3_duration.csv'}, {out_dir / 'phase3_duration.parquet'}, {out_dir / 'summary.json'}"
     )
     if audit_counts is not None:
         print(

@@ -122,10 +122,12 @@ def test_filtering_and_feature_extraction():
     _seed_db(con)
 
     rows = duration_dataset.fetch_rows(con)
-    assert [r["nct_id"] for r in rows] == ["NCT1", "NCT2", "NCT3"]
+    assert [r["nct_id"] for r in rows] == ["NCT1", "NCT2", "NCT3", "NCT5", "NCT7", "NCT8", "NCT9"]
     assert list(rows[0].keys()) == duration_dataset.COLUMNS
 
-    nct1, nct2, nct3 = rows
+    by_id = {r["nct_id"]: r for r in rows}
+    nct1, nct2, nct3, nct5, nct7, nct9 = (by_id[k] for k in ("NCT1", "NCT2", "NCT3", "NCT5", "NCT7", "NCT9"))
+    assert nct1["overall_status"] == "COMPLETED"
     assert nct1["duration_days"] == 366
     assert nct1["icd10_chapter"] == 2
     assert nct1["icd10_chapter_title"] == duration_dataset.CHAPTER_TITLES[2]
@@ -137,6 +139,7 @@ def test_filtering_and_feature_extraction():
     assert nct1["num_subjects"] == 500 and nct1["study_type"] == "INTERVENTIONAL"
     assert nct1["num_primary_outcomes"] == 2 and nct1["primary_outcome_max_days"] == 730.5
     assert nct1["start_date"] == date(2020, 1, 1) and nct1["start_year"] == 2020
+    assert nct1["start_date_type"] == "ACTUAL" and nct1["completion_date_type"] == "ACTUAL"
     assert "completion_date" not in nct1
 
     assert nct2["icd10_chapter"] == 4
@@ -144,7 +147,7 @@ def test_filtering_and_feature_extraction():
     assert nct2["num_locations"] == 1 and nct2["num_countries"] == 1
     assert nct2["num_primary_outcomes"] == 2 and nct2["primary_outcome_max_days"] == 182.6
 
-    # Uncoded study with zero locations and legacy NULL date types is retained by default
+    # Uncoded study with zero locations and legacy NULL date types is retained
     assert nct3["icd10_chapter"] is None
     assert nct3["icd10_chapter_title"] is None
     assert nct3["icd10_chapters"] == ""
@@ -154,8 +157,16 @@ def test_filtering_and_feature_extraction():
     assert nct3["study_type"] == "OBSERVATIONAL"
     assert all(nct3[f"icd10_ch_{i:02d}"] == 0 for i in range(1, 23))
 
+    # Non-completed trial is retained with its overall_status and date types
+    assert nct5["overall_status"] == "RECRUITING"
+    assert nct5["duration_days"] == 1096
+    assert nct5["completion_date_type"] == "ESTIMATED"
 
-def test_options_coded_only_phases_and_estimated_dates():
+    # Zero or missing duration is preserved as NULL duration_days
+    assert nct7["duration_days"] is None and nct9["duration_days"] is None
+
+
+def test_options_coded_only_phases_statuses_and_actual_dates():
     con = duckdb.connect()
     _seed_db(con)
 
@@ -163,10 +174,10 @@ def test_options_coded_only_phases_and_estimated_dates():
     assert [r["nct_id"] for r in coded] == ["NCT1", "NCT2"]
 
     with_p23 = duration_dataset.fetch_rows(con, phases="PHASE3,PHASE2/3")
-    assert [r["nct_id"] for r in with_p23] == ["NCT1", "NCT2", "NCT3", "NCT4"]
+    assert [r["nct_id"] for r in with_p23] == ["NCT1", "NCT2", "NCT3", "NCT4", "NCT5", "NCT7", "NCT8", "NCT9"]
 
-    with_est = duration_dataset.fetch_rows(con, include_estimated_dates=True)
-    assert [r["nct_id"] for r in with_est] == ["NCT1", "NCT2", "NCT3", "NCT8"]
+    completed_actual = duration_dataset.fetch_rows(con, statuses="COMPLETED", actual_dates_only=True)
+    assert [r["nct_id"] for r in completed_actual] == ["NCT1", "NCT2", "NCT3"]
 
 
 def test_write_dataset_outputs_csv_parquet_and_summary(tmp_path):
@@ -177,24 +188,27 @@ def test_write_dataset_outputs_csv_parquet_and_summary(tmp_path):
     summary = duration_dataset.write_dataset(con, out_dir, run_id="run-123")
 
     assert summary["run_id"] == "run-123"
-    assert summary["rows"] == 3
+    assert summary["rows"] == 7
+    assert summary["rows_with_duration"] == 5
     assert summary["coded_rows"] == 2
-    assert summary["uncoded_rows"] == 1
+    assert summary["uncoded_rows"] == 5
     assert summary["multi_chapter_rows"] == 2
-    assert summary["zero_location_rows"] == 1
+    assert summary["zero_location_rows"] == 5
     assert summary["duration_days"]["min"] == 365
-    assert summary["duration_days"]["max"] == 731
-    assert summary["missing"]["icd10_chapter"] == 1
-    assert summary["missing"]["primary_outcome_max_days"] == 1
-    assert summary["by_study_type"] == {"INTERVENTIONAL": 2, "OBSERVATIONAL": 1}
+    assert summary["duration_days"]["max"] == 1096
+    assert summary["missing"]["duration_days"] == 2
+    assert summary["missing"]["icd10_chapter"] == 5
+    assert summary["missing"]["primary_outcome_max_days"] == 5
+    assert summary["by_overall_status"] == {"COMPLETED": 6, "RECRUITING": 1}
+    assert summary["by_study_type"] == {"INTERVENTIONAL": 6, "OBSERVATIONAL": 1}
 
-    with (out_dir / "phase3_completed.csv").open() as f:
+    with (out_dir / "phase3_duration.csv").open() as f:
         csv_rows = list(csv.DictReader(f))
-    assert len(csv_rows) == 3
+    assert len(csv_rows) == 7
     assert list(csv_rows[0].keys()) == duration_dataset.COLUMNS
 
-    pq_count = con.execute(f"SELECT count(*) FROM read_parquet('{out_dir / 'phase3_completed.parquet'}')").fetchone()[0]
-    assert pq_count == 3
+    pq_count = con.execute(f"SELECT count(*) FROM read_parquet('{out_dir / 'phase3_duration.parquet'}')").fetchone()[0]
+    assert pq_count == 7
 
     saved = json.loads((out_dir / "summary.json").read_text())
     assert saved == summary
@@ -232,12 +246,12 @@ def test_cli_against_local_snapshot(tmp_path):
         text=True,
         check=True,
     )
-    assert "3 completed PHASE3 trials" in res.stdout
-    assert (out_dir / "phase3_completed.csv").exists()
-    assert (out_dir / "phase3_completed.parquet").exists()
+    assert "7 PHASE3 trials" in res.stdout
+    assert (out_dir / "phase3_duration.csv").exists()
+    assert (out_dir / "phase3_duration.parquet").exists()
     assert (out_dir / "summary.json").exists()
     assert (out_dir / "outcome_audit.csv").exists()
-    assert store.get_json(duration_dataset.PREFIX + "summary.json")["rows"] == 3
+    assert store.get_json(duration_dataset.PREFIX + "summary.json")["rows"] == 7
 
     with (out_dir / "outcome_audit.csv").open() as f:
         audit_rows = list(csv.DictReader(f))
@@ -274,7 +288,7 @@ def test_cli_handles_snapshot_without_condition_codes(tmp_path):
         text=True,
         check=True,
     )
-    assert "3 completed PHASE3 trials" in res.stdout
+    assert "7 PHASE3 trials" in res.stdout
     assert json.loads((out_dir / "summary.json").read_text())["coded_rows"] == 0
 
     fail = subprocess.run(

@@ -1,11 +1,12 @@
 """
-Extract a one-row-per-study ML dataset of completed Phase 3 clinical trials for predicting
+Extract a one-row-per-study ML dataset of Phase 3 clinical trials for predicting
 trial duration in days (``duration_days``).
 
-Features include ICD-10-CM chapter (primary chapter, title, full chapter list, and 22 binary
-multi-hot indicators ``icd10_ch_01``..``icd10_ch_22``), number of locations/countries, lead
-sponsor (name and class), number of subjects (enrollment), study type and design attributes,
-and study dates. Uses only DuckDB and the Python standard library.
+Features include study status (``overall_status``), ICD-10-CM chapter (primary chapter,
+title, full chapter list, and 22 binary multi-hot indicators ``icd10_ch_01``..``icd10_ch_22``),
+number of locations/countries, lead sponsor (name and class), number of subjects (enrollment),
+study type and design attributes, primary outcome time frames, and study dates/date types.
+Uses only DuckDB and the Python standard library.
 """
 
 import csv
@@ -58,6 +59,7 @@ _CHAPTER_AGG_SQL = ",\n        ".join(
 
 COLUMNS = [
     "nct_id",
+    "overall_status",
     "duration_days",
     "icd10_chapter",
     "icd10_chapter_title",
@@ -78,24 +80,30 @@ COLUMNS = [
     "num_primary_outcomes",
     "primary_outcome_max_days",
     "start_date",
+    "start_date_type",
+    "completion_date_type",
     "start_year",
     *(f"icd10_ch_{i:02d}" for i in range(1, len(_ICD10_CHAPTERS) + 1)),
 ]
 
 
-def _dataset_sql(coded_only: bool, include_estimated_dates: bool) -> str:
+def _dataset_sql(coded_only: bool, actual_dates_only: bool, has_status_filter: bool) -> str:
+    status_filter = "      AND list_contains(?::VARCHAR[], s.overall_status)\n" if has_status_filter else ""
     date_filter = (
-        ""
-        if include_estimated_dates
-        else "      AND s.start_date_type IS DISTINCT FROM 'ESTIMATED'\n"
+        "      AND s.start_date_type IS DISTINCT FROM 'ESTIMATED'\n"
         "      AND s.completion_date_type IS DISTINCT FROM 'ESTIMATED'\n"
+        "      AND s.start_end IS NOT NULL\n"
+        "      AND s.start_end > 0\n"
+        if actual_dates_only
+        else ""
     )
     coded_filter = "WHERE pc.icd10_chapter IS NOT NULL\n" if coded_only else ""
     return f"""
 WITH filtered_studies AS (
     SELECT
         s.nct_id,
-        s.start_end::INTEGER AS duration_days,
+        s.overall_status,
+        CASE WHEN s.start_end > 0 THEN s.start_end::INTEGER END AS duration_days,
         s.lead_sponsor_name AS sponsor_name,
         s.lead_sponsor_class AS sponsor_class,
         s.enrollment_count AS num_subjects,
@@ -107,13 +115,12 @@ WITH filtered_studies AS (
         s.intervention_model,
         s.masking,
         s.start_date,
+        s.start_date_type,
+        s.completion_date_type,
         year(s.start_date)::INTEGER AS start_year
     FROM studies s
-    WHERE s.overall_status = 'COMPLETED'
-      AND list_contains(?::VARCHAR[], s.phase_group)
-      AND s.start_end IS NOT NULL
-      AND s.start_end > 0
-{date_filter}),
+    WHERE list_contains(?::VARCHAR[], s.phase_group)
+{status_filter}{date_filter}),
 loc AS (
     SELECT
         nct_id,
@@ -158,6 +165,7 @@ chapter_multi AS (
 )
 SELECT
     s.nct_id,
+    s.overall_status,
     s.duration_days,
     pc.icd10_chapter,
     CASE WHEN pc.icd10_chapter IS NOT NULL THEN {_CHAPTER_LIST_SQL}[pc.icd10_chapter] END AS icd10_chapter_title,
@@ -178,6 +186,8 @@ SELECT
     coalesce(po.num_primary_outcomes, 0)::INTEGER AS num_primary_outcomes,
     po.primary_outcome_max_days,
     s.start_date,
+    s.start_date_type,
+    s.completion_date_type,
     s.start_year,
     {_CHAPTER_PIVOT_SQL}
 FROM filtered_studies s
@@ -218,21 +228,27 @@ def frame_days(text: str | None) -> float | None:
     return round(best, 1) if best is not None else None
 
 
-def _populate_primary_outcomes(con: duckdb.DuckDBPyConnection, phase_list: list[str]) -> None:
+def _populate_primary_outcomes(
+    con: duckdb.DuckDBPyConnection, phase_list: list[str], status_list: list[str] | None = None
+) -> None:
     con.execute(
         "CREATE OR REPLACE TEMP TABLE _phase3_primary_outcomes ("
         "nct_id VARCHAR, num_primary_outcomes INTEGER, primary_outcome_max_days DOUBLE)"
     )
+    status_clause = "AND list_contains(?::VARCHAR[], s.overall_status)" if status_list else ""
+    params: list = [phase_list]
+    if status_list:
+        params.append(status_list)
     rows = con.execute(
-        """
+        f"""
         SELECT o.nct_id, o.time_frame
         FROM study_outcomes o
         JOIN studies s USING (nct_id)
         WHERE lower(o.outcome_type) = 'primary'
-          AND s.overall_status = 'COMPLETED'
           AND list_contains(?::VARCHAR[], s.phase_group)
+          {status_clause}
         """,
-        [phase_list],
+        params,
     ).fetchall()
     counts: dict[str, int] = {}
     longest: dict[str, float] = {}
@@ -258,19 +274,37 @@ def normalize_phases(phases) -> list[str]:
     return cleaned or list(DEFAULT_PHASES)
 
 
+def normalize_statuses(statuses) -> list[str]:
+    """Normalize a comma-separated status string or iterable to uppercase overall_status values (empty = all)."""
+    if not statuses:
+        return []
+    if isinstance(statuses, str):
+        statuses = statuses.split(",")
+    return [p for p in (str(x).strip().upper() for x in statuses) if p]
+
+
 def build_dataset_table(
     con: duckdb.DuckDBPyConnection,
     *,
     phases=DEFAULT_PHASES,
+    statuses=None,
     coded_only: bool = False,
-    include_estimated_dates: bool = False,
+    actual_dates_only: bool = False,
     table_name: str = "phase3_duration_dataset",
 ) -> int:
     """Create a temp table ``table_name`` with the extracted dataset and return its row count."""
     phase_list = normalize_phases(phases)
-    _populate_primary_outcomes(con, phase_list)
-    sql = _dataset_sql(coded_only=coded_only, include_estimated_dates=include_estimated_dates)
-    con.execute(f"CREATE OR REPLACE TEMP TABLE {table_name} AS {sql}", [phase_list])
+    status_list = normalize_statuses(statuses)
+    _populate_primary_outcomes(con, phase_list, status_list or None)
+    sql = _dataset_sql(
+        coded_only=coded_only,
+        actual_dates_only=actual_dates_only,
+        has_status_filter=bool(status_list),
+    )
+    params: list = [phase_list]
+    if status_list:
+        params.append(status_list)
+    con.execute(f"CREATE OR REPLACE TEMP TABLE {table_name} AS {sql}", params)
     return con.execute(f"SELECT count(*) FROM {table_name}").fetchone()[0]
 
 
@@ -278,15 +312,17 @@ def fetch_rows(
     con: duckdb.DuckDBPyConnection,
     *,
     phases=DEFAULT_PHASES,
+    statuses=None,
     coded_only: bool = False,
-    include_estimated_dates: bool = False,
+    actual_dates_only: bool = False,
 ) -> list[dict]:
     """Return the extracted dataset as a list of dicts (one per study)."""
     build_dataset_table(
         con,
         phases=phases,
+        statuses=statuses,
         coded_only=coded_only,
-        include_estimated_dates=include_estimated_dates,
+        actual_dates_only=actual_dates_only,
     )
     cur = con.execute("SELECT * FROM phase3_duration_dataset")
     cols = [d[0] for d in cur.description]
@@ -298,14 +334,16 @@ def summarize_dataset(
     *,
     table_name: str = "phase3_duration_dataset",
     phases=DEFAULT_PHASES,
+    statuses=None,
     coded_only: bool = False,
-    include_estimated_dates: bool = False,
+    actual_dates_only: bool = False,
     run_id: str | None = None,
 ) -> dict:
     """Compute summary statistics and missingness for the built temp table."""
     n = con.execute(f"SELECT count(*) FROM {table_name}").fetchone()[0]
     coded = con.execute(f"SELECT count(*) FROM {table_name} WHERE icd10_chapter IS NOT NULL").fetchone()[0]
     multi = con.execute(f"SELECT count(*) FROM {table_name} WHERE num_icd10_chapters > 1").fetchone()[0]
+    with_duration = con.execute(f"SELECT count(*) FROM {table_name} WHERE duration_days IS NOT NULL").fetchone()[0]
 
     stats = con.execute(
         f"""
@@ -318,6 +356,7 @@ def summarize_dataset(
             quantile_cont(duration_days, 0.95),
             max(duration_days)
         FROM {table_name}
+        WHERE duration_days IS NOT NULL
         """
     ).fetchone()
     duration_stats = (
@@ -330,11 +369,12 @@ def summarize_dataset(
             "p95": round(float(stats[5]), 1),
             "max": int(stats[6]),
         }
-        if n
+        if with_duration
         else {}
     )
 
     missing_cols = [
+        "duration_days",
         "icd10_chapter",
         "sponsor_name",
         "sponsor_class",
@@ -363,6 +403,12 @@ def summarize_dataset(
             """
         ).fetchall()
     ]
+    by_status = {
+        (k or "NULL"): int(v)
+        for k, v in con.execute(
+            f"SELECT overall_status, count(*) FROM {table_name} GROUP BY 1 ORDER BY 2 DESC, 1"
+        ).fetchall()
+    }
     sponsor_classes = {
         (k or "NULL"): int(v)
         for k, v in con.execute(
@@ -380,15 +426,18 @@ def summarize_dataset(
         "run_id": run_id,
         "generated_at": date.today().isoformat(),
         "phases": normalize_phases(phases),
+        "statuses": normalize_statuses(statuses) or "ALL",
         "coded_only": coded_only,
-        "include_estimated_dates": include_estimated_dates,
+        "actual_dates_only": actual_dates_only,
         "rows": int(n),
+        "rows_with_duration": int(with_duration),
         "coded_rows": int(coded),
         "uncoded_rows": int(n - coded),
         "multi_chapter_rows": int(multi),
         "zero_location_rows": int(zero_locations),
         "duration_days": duration_stats,
         "missing": missing,
+        "by_overall_status": by_status,
         "by_primary_icd10_chapter": chapters,
         "by_sponsor_class": sponsor_classes,
         "by_study_type": study_types,
@@ -404,8 +453,9 @@ def write_dataset(
     out_dir: Path,
     *,
     phases=DEFAULT_PHASES,
+    statuses=None,
     coded_only: bool = False,
-    include_estimated_dates: bool = False,
+    actual_dates_only: bool = False,
     run_id: str | None = None,
 ) -> dict:
     """Build the dataset and write CSV, Parquet, and summary.json into ``out_dir``."""
@@ -414,18 +464,20 @@ def write_dataset(
     build_dataset_table(
         con,
         phases=phases,
+        statuses=statuses,
         coded_only=coded_only,
-        include_estimated_dates=include_estimated_dates,
+        actual_dates_only=actual_dates_only,
     )
-    csv_path = out_dir / "phase3_completed.csv"
-    parquet_path = out_dir / "phase3_completed.parquet"
+    csv_path = out_dir / "phase3_duration.csv"
+    parquet_path = out_dir / "phase3_duration.parquet"
     con.execute(f"COPY phase3_duration_dataset TO {_sql_str(csv_path)} (HEADER, DELIMITER ',')")
     con.execute(f"COPY phase3_duration_dataset TO {_sql_str(parquet_path)} (FORMAT parquet, COMPRESSION zstd)")
     summary = summarize_dataset(
         con,
         phases=phases,
+        statuses=statuses,
         coded_only=coded_only,
-        include_estimated_dates=include_estimated_dates,
+        actual_dates_only=actual_dates_only,
         run_id=run_id,
     )
     (out_dir / "summary.json").write_text(json.dumps(summary, indent=2) + "\n")
@@ -477,7 +529,7 @@ def write_outcome_audit(
         if max_days is None:
             if num_po > 0:
                 unparsed.append(rec)
-        elif max_days > dur or max_days >= 3652.5 or _SUSPICIOUS_TEXT_RE.search(frames.lower()):
+        elif (dur is not None and max_days > dur) or max_days >= 3652.5 or _SUSPICIOUS_TEXT_RE.search(frames.lower()):
             suspicious.append(rec)
         else:
             normal.append(rec)

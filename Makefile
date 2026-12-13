@@ -122,7 +122,7 @@ duration-experiments:
 	@$(ANALYSIS_VENV)/bin/python -m pip install -q --no-cache-dir -r src/requirements.txt boto3 lifelines
 	$(ANALYSIS_VENV)/bin/python scripts/duration_experiments.py --stack $(STACK) $(ARGS)
 
-## Extract ML dataset of completed Phase 3 trials (target: duration_days; writes phase3_duration_dataset/)
+## Extract ML dataset of Phase 3 trials (all statuses, target: duration_days; writes phase3_duration_dataset/)
 phase3-duration-dataset:
 	@test -x .verify-venv/bin/python || $(VERIFY_PY) -m venv .verify-venv
 	@.verify-venv/bin/python -m pip install -q -r src/requirements.txt boto3
