@@ -1,0 +1,341 @@
+"""
+Extract a one-row-per-study ML dataset of completed Phase 3 clinical trials for predicting
+trial duration in days (``duration_days``).
+
+Features include ICD-10-CM chapter (primary chapter, title, full chapter list, and 22 binary
+multi-hot indicators ``icd10_ch_01``..``icd10_ch_22``), number of locations/countries, lead
+sponsor (name and class), number of subjects (enrollment), study type and design attributes,
+and study dates. Uses only DuckDB and the Python standard library.
+"""
+
+import json
+from datetime import date
+from pathlib import Path
+
+import duckdb
+
+from .llm_run import PHASE_ALIASES
+from .queries import _ICD10_CHAPTERS
+
+TABLES = ("studies", "study_condition_codes", "study_locations")
+DEFAULT_PHASES = ("PHASE3",)
+PREFIX = "analysis/phase3_duration/"
+CHAPTER_TITLES = {i: title for i, title in enumerate(_ICD10_CHAPTERS, start=1)}
+_CHAPTER_LIST_SQL = "[" + ", ".join("'" + t.replace("'", "''") + "'" for t in _ICD10_CHAPTERS) + "]"
+_CHAPTER_PIVOT_SQL = ",\n    ".join(
+    f"coalesce(ch.icd10_ch_{i:02d}, 0)::INTEGER AS icd10_ch_{i:02d}" for i in range(1, len(_ICD10_CHAPTERS) + 1)
+)
+_CHAPTER_AGG_SQL = ",\n        ".join(
+    f"max(CASE WHEN icd10_chapter = {i} THEN 1 ELSE 0 END) AS icd10_ch_{i:02d}"
+    for i in range(1, len(_ICD10_CHAPTERS) + 1)
+)
+
+COLUMNS = [
+    "nct_id",
+    "duration_days",
+    "icd10_chapter",
+    "icd10_chapter_title",
+    "icd10_chapters",
+    "num_icd10_chapters",
+    "num_locations",
+    "num_countries",
+    "sponsor_name",
+    "sponsor_class",
+    "num_subjects",
+    "enrollment_type",
+    "study_type",
+    "phase_group",
+    "primary_purpose",
+    "allocation",
+    "intervention_model",
+    "masking",
+    "start_date",
+    "completion_date",
+    "start_year",
+    *(f"icd10_ch_{i:02d}" for i in range(1, len(_ICD10_CHAPTERS) + 1)),
+]
+
+
+def _dataset_sql(coded_only: bool, include_estimated_dates: bool) -> str:
+    date_filter = (
+        ""
+        if include_estimated_dates
+        else "      AND s.start_date_type IS DISTINCT FROM 'ESTIMATED'\n"
+        "      AND s.completion_date_type IS DISTINCT FROM 'ESTIMATED'\n"
+    )
+    coded_filter = "WHERE pc.icd10_chapter IS NOT NULL\n" if coded_only else ""
+    return f"""
+WITH filtered_studies AS (
+    SELECT
+        s.nct_id,
+        s.start_end::INTEGER AS duration_days,
+        s.lead_sponsor_name AS sponsor_name,
+        s.lead_sponsor_class AS sponsor_class,
+        s.enrollment_count AS num_subjects,
+        s.enrollment_type,
+        s.study_type,
+        s.phase_group,
+        s.primary_purpose,
+        s.allocation,
+        s.intervention_model,
+        s.masking,
+        s.start_date,
+        s.completion_date,
+        year(s.start_date)::INTEGER AS start_year
+    FROM studies s
+    WHERE s.overall_status = 'COMPLETED'
+      AND list_contains(?::VARCHAR[], s.phase_group)
+      AND s.start_end IS NOT NULL
+      AND s.start_end > 0
+{date_filter}),
+loc AS (
+    SELECT
+        nct_id,
+        count(*)::INTEGER AS num_locations,
+        count(DISTINCT country)::INTEGER AS num_countries
+    FROM study_locations
+    GROUP BY nct_id
+),
+icd_rows AS (
+    SELECT nct_id, icd10_chapter, match_type
+    FROM study_condition_codes
+    WHERE code_system = 'ICD10CM'
+      AND icd10_chapter BETWEEN 1 AND {len(_ICD10_CHAPTERS)}
+),
+chapter_ranked AS (
+    SELECT
+        nct_id,
+        icd10_chapter,
+        row_number() OVER (
+            PARTITION BY nct_id
+            ORDER BY
+                max(CASE WHEN match_type = 'exact' THEN 1 ELSE 0 END) DESC,
+                count(*) DESC,
+                icd10_chapter ASC
+        ) AS rn
+    FROM icd_rows
+    GROUP BY nct_id, icd10_chapter
+),
+primary_chapter AS (
+    SELECT nct_id, icd10_chapter::INTEGER AS icd10_chapter
+    FROM chapter_ranked
+    WHERE rn = 1
+),
+chapter_multi AS (
+    SELECT
+        nct_id,
+        array_to_string(list_sort(list_distinct(list(icd10_chapter))), ';') AS icd10_chapters,
+        count(DISTINCT icd10_chapter)::INTEGER AS num_icd10_chapters,
+        {_CHAPTER_AGG_SQL}
+    FROM icd_rows
+    GROUP BY nct_id
+)
+SELECT
+    s.nct_id,
+    s.duration_days,
+    pc.icd10_chapter,
+    CASE WHEN pc.icd10_chapter IS NOT NULL THEN {_CHAPTER_LIST_SQL}[pc.icd10_chapter] END AS icd10_chapter_title,
+    coalesce(ch.icd10_chapters, '') AS icd10_chapters,
+    coalesce(ch.num_icd10_chapters, 0)::INTEGER AS num_icd10_chapters,
+    coalesce(loc.num_locations, 0)::INTEGER AS num_locations,
+    coalesce(loc.num_countries, 0)::INTEGER AS num_countries,
+    s.sponsor_name,
+    s.sponsor_class,
+    s.num_subjects,
+    s.enrollment_type,
+    s.study_type,
+    s.phase_group,
+    s.primary_purpose,
+    s.allocation,
+    s.intervention_model,
+    s.masking,
+    s.start_date,
+    s.completion_date,
+    s.start_year,
+    {_CHAPTER_PIVOT_SQL}
+FROM filtered_studies s
+LEFT JOIN loc USING (nct_id)
+LEFT JOIN primary_chapter pc USING (nct_id)
+LEFT JOIN chapter_multi ch USING (nct_id)
+{coded_filter}ORDER BY s.nct_id
+"""
+
+
+def normalize_phases(phases) -> list[str]:
+    """Normalize a phase string ('PHASE3,PHASE2/3') or iterable to uppercase phase_group values."""
+    if isinstance(phases, str):
+        phases = phases.split(",")
+    cleaned = [PHASE_ALIASES.get(p, p) for p in (str(x).strip().upper() for x in (phases or [])) if p]
+    return cleaned or list(DEFAULT_PHASES)
+
+
+def build_dataset_table(
+    con: duckdb.DuckDBPyConnection,
+    *,
+    phases=DEFAULT_PHASES,
+    coded_only: bool = False,
+    include_estimated_dates: bool = False,
+    table_name: str = "phase3_duration_dataset",
+) -> int:
+    """Create a temp table ``table_name`` with the extracted dataset and return its row count."""
+    phase_list = normalize_phases(phases)
+    sql = _dataset_sql(coded_only=coded_only, include_estimated_dates=include_estimated_dates)
+    con.execute(f"CREATE OR REPLACE TEMP TABLE {table_name} AS {sql}", [phase_list])
+    return con.execute(f"SELECT count(*) FROM {table_name}").fetchone()[0]
+
+
+def fetch_rows(
+    con: duckdb.DuckDBPyConnection,
+    *,
+    phases=DEFAULT_PHASES,
+    coded_only: bool = False,
+    include_estimated_dates: bool = False,
+) -> list[dict]:
+    """Return the extracted dataset as a list of dicts (one per study)."""
+    build_dataset_table(
+        con,
+        phases=phases,
+        coded_only=coded_only,
+        include_estimated_dates=include_estimated_dates,
+    )
+    cur = con.execute("SELECT * FROM phase3_duration_dataset")
+    cols = [d[0] for d in cur.description]
+    return [dict(zip(cols, row, strict=True)) for row in cur.fetchall()]
+
+
+def summarize_dataset(
+    con: duckdb.DuckDBPyConnection,
+    *,
+    table_name: str = "phase3_duration_dataset",
+    phases=DEFAULT_PHASES,
+    coded_only: bool = False,
+    include_estimated_dates: bool = False,
+    run_id: str | None = None,
+) -> dict:
+    """Compute summary statistics and missingness for the built temp table."""
+    n = con.execute(f"SELECT count(*) FROM {table_name}").fetchone()[0]
+    coded = con.execute(f"SELECT count(*) FROM {table_name} WHERE icd10_chapter IS NOT NULL").fetchone()[0]
+    multi = con.execute(f"SELECT count(*) FROM {table_name} WHERE num_icd10_chapters > 1").fetchone()[0]
+
+    stats = con.execute(
+        f"""
+        SELECT
+            min(duration_days),
+            quantile_cont(duration_days, 0.25),
+            quantile_cont(duration_days, 0.5),
+            avg(duration_days),
+            quantile_cont(duration_days, 0.75),
+            quantile_cont(duration_days, 0.95),
+            max(duration_days)
+        FROM {table_name}
+        """
+    ).fetchone()
+    duration_stats = (
+        {
+            "min": int(stats[0]),
+            "p25": round(float(stats[1]), 1),
+            "median": round(float(stats[2]), 1),
+            "mean": round(float(stats[3]), 1),
+            "p75": round(float(stats[4]), 1),
+            "p95": round(float(stats[5]), 1),
+            "max": int(stats[6]),
+        }
+        if n
+        else {}
+    )
+
+    missing_cols = [
+        "icd10_chapter",
+        "sponsor_name",
+        "sponsor_class",
+        "num_subjects",
+        "study_type",
+        "primary_purpose",
+        "allocation",
+        "intervention_model",
+        "masking",
+    ]
+    missing_expr = ", ".join(f"count(*) FILTER (WHERE {c} IS NULL)" for c in missing_cols)
+    missing_vals = con.execute(f"SELECT {missing_expr} FROM {table_name}").fetchone()
+    missing = {c: int(v) for c, v in zip(missing_cols, missing_vals, strict=True)}
+    zero_locations = con.execute(f"SELECT count(*) FROM {table_name} WHERE num_locations = 0").fetchone()[0]
+
+    chapters = [
+        {"chapter": int(ch), "title": title, "studies": int(cnt)}
+        for ch, title, cnt in con.execute(
+            f"""
+            SELECT icd10_chapter, icd10_chapter_title, count(*)
+            FROM {table_name}
+            WHERE icd10_chapter IS NOT NULL
+            GROUP BY 1, 2
+            ORDER BY 3 DESC, 1
+            """
+        ).fetchall()
+    ]
+    sponsor_classes = {
+        (k or "NULL"): int(v)
+        for k, v in con.execute(
+            f"SELECT sponsor_class, count(*) FROM {table_name} GROUP BY 1 ORDER BY 2 DESC, 1"
+        ).fetchall()
+    }
+    study_types = {
+        (k or "NULL"): int(v)
+        for k, v in con.execute(
+            f"SELECT study_type, count(*) FROM {table_name} GROUP BY 1 ORDER BY 2 DESC, 1"
+        ).fetchall()
+    }
+
+    return {
+        "run_id": run_id,
+        "generated_at": date.today().isoformat(),
+        "phases": normalize_phases(phases),
+        "coded_only": coded_only,
+        "include_estimated_dates": include_estimated_dates,
+        "rows": int(n),
+        "coded_rows": int(coded),
+        "uncoded_rows": int(n - coded),
+        "multi_chapter_rows": int(multi),
+        "zero_location_rows": int(zero_locations),
+        "duration_days": duration_stats,
+        "missing": missing,
+        "by_primary_icd10_chapter": chapters,
+        "by_sponsor_class": sponsor_classes,
+        "by_study_type": study_types,
+    }
+
+
+def _sql_str(path: Path) -> str:
+    return "'" + str(path).replace("'", "''") + "'"
+
+
+def write_dataset(
+    con: duckdb.DuckDBPyConnection,
+    out_dir: Path,
+    *,
+    phases=DEFAULT_PHASES,
+    coded_only: bool = False,
+    include_estimated_dates: bool = False,
+    run_id: str | None = None,
+) -> dict:
+    """Build the dataset and write CSV, Parquet, and summary.json into ``out_dir``."""
+    out_dir = Path(out_dir)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    build_dataset_table(
+        con,
+        phases=phases,
+        coded_only=coded_only,
+        include_estimated_dates=include_estimated_dates,
+    )
+    csv_path = out_dir / "phase3_completed.csv"
+    parquet_path = out_dir / "phase3_completed.parquet"
+    con.execute(f"COPY phase3_duration_dataset TO {_sql_str(csv_path)} (HEADER, DELIMITER ',')")
+    con.execute(f"COPY phase3_duration_dataset TO {_sql_str(parquet_path)} (FORMAT parquet, COMPRESSION zstd)")
+    summary = summarize_dataset(
+        con,
+        phases=phases,
+        coded_only=coded_only,
+        include_estimated_dates=include_estimated_dates,
+        run_id=run_id,
+    )
+    (out_dir / "summary.json").write_text(json.dumps(summary, indent=2) + "\n")
+    return summary

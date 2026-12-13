@@ -1,0 +1,210 @@
+import csv
+import json
+import subprocess
+import sys
+from datetime import date
+from pathlib import Path
+
+import duckdb
+
+from ct_pipeline import duration_dataset
+from ct_pipeline.config import CURRENT_KEY
+from ct_pipeline.storage import LocalStore
+
+
+def _seed_db(con: duckdb.DuckDBPyConnection) -> None:
+    con.execute(
+        """
+        CREATE TABLE studies (
+            nct_id VARCHAR,
+            overall_status VARCHAR,
+            phase_group VARCHAR,
+            start_date DATE,
+            start_date_type VARCHAR,
+            completion_date DATE,
+            completion_date_type VARCHAR,
+            start_end INTEGER,
+            lead_sponsor_name VARCHAR,
+            lead_sponsor_class VARCHAR,
+            enrollment_count INTEGER,
+            enrollment_type VARCHAR,
+            study_type VARCHAR,
+            primary_purpose VARCHAR,
+            allocation VARCHAR,
+            intervention_model VARCHAR,
+            masking VARCHAR
+        )
+        """
+    )
+    con.execute(
+        """
+        INSERT INTO studies VALUES
+        ('NCT1', 'COMPLETED', 'PHASE3', '2020-01-01', 'ACTUAL', '2021-01-01', 'ACTUAL', 366,
+         'Acme Pharma', 'INDUSTRY', 500, 'ACTUAL', 'INTERVENTIONAL', 'TREATMENT', 'RANDOMIZED', 'PARALLEL', 'DOUBLE'),
+        ('NCT2', 'COMPLETED', 'PHASE3', '2019-06-01', 'ACTUAL', '2021-06-01', 'ACTUAL', 731,
+         'State Univ', 'OTHER', 200, 'ACTUAL', 'INTERVENTIONAL', 'PREVENTION',
+         'NON_RANDOMIZED', 'SINGLE_GROUP', 'NONE'),
+        ('NCT3', 'COMPLETED', 'PHASE3', '2018-01-01', NULL, '2019-01-01', NULL, 365,
+         'NIH', 'NIH', 120, 'ACTUAL', 'OBSERVATIONAL', NULL, NULL, NULL, NULL),
+        ('NCT4', 'COMPLETED', 'PHASE2/PHASE3', '2020-01-01', 'ACTUAL', '2022-01-01', 'ACTUAL', 731,
+         'BioCo', 'INDUSTRY', 300, 'ACTUAL', 'INTERVENTIONAL', 'TREATMENT', 'RANDOMIZED', 'PARALLEL', 'DOUBLE'),
+        ('NCT5', 'RECRUITING', 'PHASE3', '2022-01-01', 'ACTUAL', '2025-01-01', 'ESTIMATED', 1096,
+         'Acme Pharma', 'INDUSTRY', 400, 'ESTIMATED', 'INTERVENTIONAL', 'TREATMENT',
+         'RANDOMIZED', 'PARALLEL', 'DOUBLE'),
+        ('NCT6', 'COMPLETED', 'PHASE2', '2020-01-01', 'ACTUAL', '2021-01-01', 'ACTUAL', 366,
+         'Acme Pharma', 'INDUSTRY', 100, 'ACTUAL', 'INTERVENTIONAL', 'TREATMENT', 'RANDOMIZED', 'PARALLEL', 'NONE'),
+        ('NCT7', 'COMPLETED', 'PHASE3', '2020-01-01', 'ACTUAL', '2020-01-01', 'ACTUAL', 0,
+         'Acme Pharma', 'INDUSTRY', 50, 'ACTUAL', 'INTERVENTIONAL', 'TREATMENT', 'RANDOMIZED', 'PARALLEL', 'NONE'),
+        ('NCT8', 'COMPLETED', 'PHASE3', '2020-01-01', 'ACTUAL', '2021-01-01', 'ESTIMATED', 366,
+         'Est Sponsor', 'INDUSTRY', 250, 'ACTUAL', 'INTERVENTIONAL', 'TREATMENT', 'RANDOMIZED', 'PARALLEL', 'DOUBLE'),
+        ('NCT9', 'COMPLETED', 'PHASE3', '2020-01-01', 'ACTUAL', NULL, NULL, NULL,
+         'No End', 'OTHER', 80, 'ACTUAL', 'INTERVENTIONAL', 'TREATMENT', 'RANDOMIZED', 'PARALLEL', 'NONE')
+        """
+    )
+    con.execute("CREATE TABLE study_locations (nct_id VARCHAR, country VARCHAR)")
+    con.execute(
+        """
+        INSERT INTO study_locations VALUES
+        ('NCT1', 'United States'),
+        ('NCT1', 'United States'),
+        ('NCT1', 'Canada'),
+        ('NCT2', 'Germany'),
+        ('NCT4', 'United States')
+        """
+    )
+    con.execute(
+        """
+        CREATE TABLE study_condition_codes (
+            nct_id VARCHAR,
+            code_system VARCHAR,
+            icd10_chapter INTEGER,
+            match_type VARCHAR
+        )
+        """
+    )
+    con.execute(
+        """
+        INSERT INTO study_condition_codes VALUES
+        -- NCT1: broad ch 9 (x2) vs exact ch 2 (x1) -> exact wins for primary chapter; both appear in multi-hot
+        ('NCT1', 'ICD10CM', 9, 'broad'),
+        ('NCT1', 'ICD10CM', 9, 'broad'),
+        ('NCT1', 'ICD10CM', 2, 'exact'),
+        ('NCT1', 'MONDO', 1, 'exact'),
+        -- NCT2: two exact chapters; ch 4 has 2 codes, ch 10 has 1 -> ch 4 wins
+        ('NCT2', 'ICD10CM', 10, 'exact'),
+        ('NCT2', 'ICD10CM', 4, 'exact'),
+        ('NCT2', 'ICD10CM', 4, 'exact'),
+        -- NCT3: uncoded in ICD10CM (only non-ICD10CM row)
+        ('NCT3', 'UMLS', NULL, 'exact'),
+        -- NCT4: single chapter
+        ('NCT4', 'ICD10CM', 6, 'exact')
+        """
+    )
+
+
+def test_filtering_and_feature_extraction():
+    con = duckdb.connect()
+    _seed_db(con)
+
+    rows = duration_dataset.fetch_rows(con)
+    assert [r["nct_id"] for r in rows] == ["NCT1", "NCT2", "NCT3"]
+    assert list(rows[0].keys()) == duration_dataset.COLUMNS
+
+    nct1, nct2, nct3 = rows
+    assert nct1["duration_days"] == 366
+    assert nct1["icd10_chapter"] == 2
+    assert nct1["icd10_chapter_title"] == duration_dataset.CHAPTER_TITLES[2]
+    assert nct1["icd10_chapters"] == "2;9"
+    assert nct1["num_icd10_chapters"] == 2
+    assert nct1["icd10_ch_02"] == 1 and nct1["icd10_ch_09"] == 1 and nct1["icd10_ch_01"] == 0
+    assert nct1["num_locations"] == 3 and nct1["num_countries"] == 2
+    assert nct1["sponsor_name"] == "Acme Pharma" and nct1["sponsor_class"] == "INDUSTRY"
+    assert nct1["num_subjects"] == 500 and nct1["study_type"] == "INTERVENTIONAL"
+    assert nct1["start_date"] == date(2020, 1, 1) and nct1["start_year"] == 2020
+
+    assert nct2["icd10_chapter"] == 4
+    assert nct2["icd10_chapters"] == "4;10"
+    assert nct2["num_locations"] == 1 and nct2["num_countries"] == 1
+
+    # Uncoded study with zero locations and legacy NULL date types is retained by default
+    assert nct3["icd10_chapter"] is None
+    assert nct3["icd10_chapter_title"] is None
+    assert nct3["icd10_chapters"] == ""
+    assert nct3["num_icd10_chapters"] == 0
+    assert nct3["num_locations"] == 0 and nct3["num_countries"] == 0
+    assert nct3["study_type"] == "OBSERVATIONAL"
+    assert all(nct3[f"icd10_ch_{i:02d}"] == 0 for i in range(1, 23))
+
+
+def test_options_coded_only_phases_and_estimated_dates():
+    con = duckdb.connect()
+    _seed_db(con)
+
+    coded = duration_dataset.fetch_rows(con, coded_only=True)
+    assert [r["nct_id"] for r in coded] == ["NCT1", "NCT2"]
+
+    with_p23 = duration_dataset.fetch_rows(con, phases="PHASE3,PHASE2/3")
+    assert [r["nct_id"] for r in with_p23] == ["NCT1", "NCT2", "NCT3", "NCT4"]
+
+    with_est = duration_dataset.fetch_rows(con, include_estimated_dates=True)
+    assert [r["nct_id"] for r in with_est] == ["NCT1", "NCT2", "NCT3", "NCT8"]
+
+
+def test_write_dataset_outputs_csv_parquet_and_summary(tmp_path):
+    con = duckdb.connect()
+    _seed_db(con)
+
+    out_dir = tmp_path / "out"
+    summary = duration_dataset.write_dataset(con, out_dir, run_id="run-123")
+
+    assert summary["run_id"] == "run-123"
+    assert summary["rows"] == 3
+    assert summary["coded_rows"] == 2
+    assert summary["uncoded_rows"] == 1
+    assert summary["multi_chapter_rows"] == 2
+    assert summary["zero_location_rows"] == 1
+    assert summary["duration_days"]["min"] == 365
+    assert summary["duration_days"]["max"] == 731
+    assert summary["missing"]["icd10_chapter"] == 1
+    assert summary["by_study_type"] == {"INTERVENTIONAL": 2, "OBSERVATIONAL": 1}
+
+    with (out_dir / "phase3_completed.csv").open() as f:
+        csv_rows = list(csv.DictReader(f))
+    assert len(csv_rows) == 3
+    assert list(csv_rows[0].keys()) == duration_dataset.COLUMNS
+
+    pq_count = con.execute(f"SELECT count(*) FROM read_parquet('{out_dir / 'phase3_completed.parquet'}')").fetchone()[0]
+    assert pq_count == 3
+
+    saved = json.loads((out_dir / "summary.json").read_text())
+    assert saved == summary
+
+
+def test_cli_against_local_snapshot(tmp_path):
+    data_dir = tmp_path / "data"
+    out_dir = tmp_path / "dataset"
+    store = LocalStore(data_dir)
+    con = duckdb.connect()
+    _seed_db(con)
+    tables = {}
+    for table in duration_dataset.TABLES:
+        p = tmp_path / f"{table}.parquet"
+        con.execute(f"COPY {table} TO '{p}' (FORMAT parquet)")
+        key = f"curated/r1/{table}/data.parquet"
+        store.upload(p, key)
+        tables[table] = key
+    store.put_json(CURRENT_KEY, {"run_id": "r1", "tables": tables})
+    con.close()
+
+    script = Path(__file__).resolve().parents[1] / "scripts" / "extract_phase3_duration_dataset.py"
+    res = subprocess.run(
+        [sys.executable, str(script), "--data", str(data_dir), "--out", str(out_dir), "--upload"],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert "3 completed PHASE3 trials" in res.stdout
+    assert (out_dir / "phase3_completed.csv").exists()
+    assert (out_dir / "phase3_completed.parquet").exists()
+    assert (out_dir / "summary.json").exists()
+    assert store.get_json(duration_dataset.PREFIX + "summary.json")["rows"] == 3
