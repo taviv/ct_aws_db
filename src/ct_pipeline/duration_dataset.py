@@ -24,11 +24,13 @@ PREFIX = "analysis/phase3_duration/"
 UNIT_DAYS = {"hour": 1.0 / 24.0, "day": 1.0, "week": 7.0, "month": 30.44, "year": 365.25}
 _NUM = r"(?:(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?|\.\d+)"
 _UNIT = r"(?:hour|day|week|month|year)s?"
-_NUM_UNIT_LOOKAHEAD = rf"(?!{_NUM}\s*-?\s*{_UNIT}\b)"
+_NUM_UNIT_SEP = r"(?:\s+|-)"
+_NUM_UNIT_LOOKAHEAD = rf"(?!{_NUM}{_NUM_UNIT_SEP}{_UNIT}\b)"
 _LIST_SEP = r"(?:\s*,\s*(?:(?:and|&)\s+)?|\s+(?:and|&|to)\s+|\s*[-–/]\s*)"
 _FRAME_RE = re.compile(
-    rf"(?<![\d.,])(?:(?P<num>{_NUM})\s*-?\s*(?P<unit>{_UNIT})\b"
-    rf"|\b(?P<u_lead>{_UNIT})\s*(?P<nums>{_NUM_UNIT_LOOKAHEAD}{_NUM}(?:{_LIST_SEP}{_NUM_UNIT_LOOKAHEAD}{_NUM})*))(?![\d.])"
+    rf"(?:(?<!\d,)(?<![\d.])(?P<num>{_NUM}){_NUM_UNIT_SEP}(?P<unit>{_UNIT})\b"
+    rf"|\b(?P<u_lead>{_UNIT})\s*(?P<nums>{_NUM_UNIT_LOOKAHEAD}{_NUM}"
+    rf"(?:{_LIST_SEP}{_NUM_UNIT_LOOKAHEAD}{_NUM})*)(?!\d|\.\d))"
 )
 _PLAIN_NUM_RE = re.compile(_NUM)
 _COMPOUND_SEP_RE = re.compile(r"^\s+(?:and\s+)?$")
