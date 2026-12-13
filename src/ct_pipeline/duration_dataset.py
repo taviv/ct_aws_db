@@ -83,17 +83,18 @@ _PLAIN_NUM_RE = re.compile(_NUM)
 _COMPOUND_SEP_RE = re.compile(r"^\s+(?:and\s+)?$")
 _CYCLE_UNIT = r"(?:day|week|month)s?"
 _CYCLE_NUM = rf"(?:{_NUM}|{_WORD_NUM})"
-_CYCLE_UNIT_TAIL = rf"(?!\d+{_NUM_UNIT_SEP}{_UNIT_ANY}\b(?!\s*\+?\d))"
+_CYCLE_UNIT_TAIL = rf"(?!{_NUM}{_NUM_UNIT_SEP}{_UNIT_ANY}\b(?!\s*\+?\d))"
 _CYCLE_QUAL = rf"(?:(?:\s+|-){_CYCLE_NUM}(?:\s+|-){_CYCLE_UNIT}(?:\s+(?:treatment|chemotherapy|dosing))?)"
 _CYCLE_LEN_RE = re.compile(
     rf"(?:\b(?:(?:each|every|per|one|1|a)\s+cycle|cycle\s+length)\s*(?:is|of|lasts?|=|:)?\s*"
     rf"(?<!\d,)(?<![a-z\d.])(?P<n1>{_CYCLE_NUM})(?:\s+|-)(?P<u1>{_CYCLE_UNIT})\b"
     rf"|(?<!\d,)(?<![a-z\d.])(?P<n2>{_CYCLE_NUM})(?:\s+|-)(?P<u2>{_CYCLE_UNIT})"
     rf"(?:\s+(?:(?:treatment|chemotherapy|dosing)\s+)?cycles?"
-    rf"|\s*(?:per|for\s+each)\s+cycle|\s*/\s*cycle|\s+each)\b)"
+    rf"|\s*(?:per|for\s+each)\s+cycle|\s*/\s*cycle|\s+each\b(?!\s+{_UNIT_ANY}\b))\b)"
 )
 _CYCLE_COUNT_RE = re.compile(
-    rf"(?:\bcycles?\s*(?P<c_nums>{_CYCLE_UNIT_TAIL}\d+(?:{_LIST_SEP}{_CYCLE_UNIT_TAIL}\d+)*)(?!\d)"
+    rf"(?:\bcycles?\s*(?P<c_nums>{_CYCLE_UNIT_TAIL}\d+(?!\d|\.\d)"
+    rf"(?:{_LIST_SEP}{_CYCLE_UNIT_TAIL}\d+(?!\d|\.\d))*)"
     rf"|\b(?P<c_num>\d+|{_WORD_NUM}){_CYCLE_QUAL}?(?:\s+|-)cycles?\b)"
 )
 _SUSPICIOUS_TEXT_RE = re.compile(r"\b(?:age|ages|cycle|cycles)\b")
