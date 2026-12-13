@@ -77,6 +77,7 @@ def _seed_db(con: duckdb.DuckDBPyConnection) -> None:
         CREATE TABLE study_condition_codes (
             nct_id VARCHAR,
             code_system VARCHAR,
+            code VARCHAR,
             icd10_chapter INTEGER,
             match_type VARCHAR
         )
@@ -86,18 +87,20 @@ def _seed_db(con: duckdb.DuckDBPyConnection) -> None:
         """
         INSERT INTO study_condition_codes VALUES
         -- NCT1: broad ch 9 (x2) vs exact ch 2 (x1) -> exact wins for primary chapter; both appear in multi-hot
-        ('NCT1', 'ICD10CM', 9, 'broad'),
-        ('NCT1', 'ICD10CM', 9, 'broad'),
-        ('NCT1', 'ICD10CM', 2, 'exact'),
-        ('NCT1', 'MONDO', 1, 'exact'),
-        -- NCT2: two exact chapters; ch 4 has 2 codes, ch 10 has 1 -> ch 4 wins
-        ('NCT2', 'ICD10CM', 10, 'exact'),
-        ('NCT2', 'ICD10CM', 4, 'exact'),
-        ('NCT2', 'ICD10CM', 4, 'exact'),
+        ('NCT1', 'ICD10CM', 'I10', 9, 'broad'),
+        ('NCT1', 'ICD10CM', 'I11', 9, 'broad'),
+        ('NCT1', 'ICD10CM', 'C34', 2, 'exact'),
+        ('NCT1', 'MONDO', 'MONDO:1', 1, 'exact'),
+        -- NCT2: ch 10 has 3 repeated evidence rows for one code vs ch 4 with 2 distinct codes -> ch 4 wins
+        ('NCT2', 'ICD10CM', 'J45', 10, 'exact'),
+        ('NCT2', 'ICD10CM', 'J45', 10, 'exact'),
+        ('NCT2', 'ICD10CM', 'J45', 10, 'exact'),
+        ('NCT2', 'ICD10CM', 'E11', 4, 'exact'),
+        ('NCT2', 'ICD10CM', 'E66', 4, 'exact'),
         -- NCT3: uncoded in ICD10CM (only non-ICD10CM row)
-        ('NCT3', 'UMLS', NULL, 'exact'),
+        ('NCT3', 'UMLS', 'C0001', NULL, 'exact'),
         -- NCT4: single chapter
-        ('NCT4', 'ICD10CM', 6, 'exact')
+        ('NCT4', 'ICD10CM', 'G20', 6, 'exact')
         """
     )
 

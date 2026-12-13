@@ -95,7 +95,7 @@ loc AS (
     GROUP BY nct_id
 ),
 icd_rows AS (
-    SELECT nct_id, icd10_chapter, match_type
+    SELECT nct_id, code, icd10_chapter, match_type
     FROM study_condition_codes
     WHERE code_system = 'ICD10CM'
       AND icd10_chapter BETWEEN 1 AND {len(_ICD10_CHAPTERS)}
@@ -108,7 +108,7 @@ chapter_ranked AS (
             PARTITION BY nct_id
             ORDER BY
                 max(CASE WHEN match_type = 'exact' THEN 1 ELSE 0 END) DESC,
-                count(*) DESC,
+                count(DISTINCT code) DESC,
                 icd10_chapter ASC
         ) AS rn
     FROM icd_rows
