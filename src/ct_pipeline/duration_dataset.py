@@ -50,7 +50,6 @@ COLUMNS = [
     "intervention_model",
     "masking",
     "start_date",
-    "completion_date",
     "start_year",
     *(f"icd10_ch_{i:02d}" for i in range(1, len(_ICD10_CHAPTERS) + 1)),
 ]
@@ -80,7 +79,6 @@ WITH filtered_studies AS (
         s.intervention_model,
         s.masking,
         s.start_date,
-        s.completion_date,
         year(s.start_date)::INTEGER AS start_year
     FROM studies s
     WHERE s.overall_status = 'COMPLETED'
@@ -150,7 +148,6 @@ SELECT
     s.intervention_model,
     s.masking,
     s.start_date,
-    s.completion_date,
     s.start_year,
     {_CHAPTER_PIVOT_SQL}
 FROM filtered_studies s

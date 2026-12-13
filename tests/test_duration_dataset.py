@@ -121,6 +121,7 @@ def test_filtering_and_feature_extraction():
     assert nct1["sponsor_name"] == "Acme Pharma" and nct1["sponsor_class"] == "INDUSTRY"
     assert nct1["num_subjects"] == 500 and nct1["study_type"] == "INTERVENTIONAL"
     assert nct1["start_date"] == date(2020, 1, 1) and nct1["start_year"] == 2020
+    assert "completion_date" not in nct1
 
     assert nct2["icd10_chapter"] == 4
     assert nct2["icd10_chapters"] == "4;10"
