@@ -8,7 +8,9 @@ sponsor (name and class), number of subjects (enrollment), study type and design
 and study dates. Uses only DuckDB and the Python standard library.
 """
 
+import csv
 import json
+import random
 import re
 from datetime import date
 from pathlib import Path
@@ -34,6 +36,16 @@ _FRAME_RE = re.compile(
 )
 _PLAIN_NUM_RE = re.compile(_NUM)
 _COMPOUND_SEP_RE = re.compile(r"^\s+(?:and\s+)?$")
+_SUSPICIOUS_TEXT_RE = re.compile(r"\b(?:age|ages|cycle|cycles)\b")
+AUDIT_COLUMNS = [
+    "bucket",
+    "nct_id",
+    "duration_days",
+    "primary_outcome_max_days",
+    "num_primary_outcomes",
+    "primary_time_frames",
+    "url",
+]
 CHAPTER_TITLES = {i: title for i, title in enumerate(_ICD10_CHAPTERS, start=1)}
 _CHAPTER_LIST_SQL = "[" + ", ".join("'" + t.replace("'", "''") + "'" for t in _ICD10_CHAPTERS) + "]"
 _CHAPTER_PIVOT_SQL = ",\n    ".join(
@@ -418,3 +430,71 @@ def write_dataset(
     )
     (out_dir / "summary.json").write_text(json.dumps(summary, indent=2) + "\n")
     return summary
+
+
+def write_outcome_audit(
+    con: duckdb.DuckDBPyConnection,
+    csv_path: Path,
+    *,
+    table_name: str = "phase3_duration_dataset",
+    per_bucket: int = 30,
+    seed: int = 1,
+) -> dict[str, int]:
+    """Write a stratified sample CSV (suspicious / unparsed / random) for hand-checking frame_days."""
+    rows = con.execute(
+        f"""
+        WITH tf AS (
+            SELECT
+                nct_id,
+                string_agg(coalesce(nullif(trim(time_frame), ''), '(empty)'), ' | ' ORDER BY time_frame) AS frames
+            FROM study_outcomes
+            WHERE lower(outcome_type) = 'primary'
+              AND nct_id IN (SELECT nct_id FROM {table_name})
+            GROUP BY nct_id
+        )
+        SELECT
+            d.nct_id,
+            d.duration_days,
+            d.primary_outcome_max_days,
+            d.num_primary_outcomes,
+            coalesce(tf.frames, '') AS primary_time_frames
+        FROM {table_name} d
+        LEFT JOIN tf USING (nct_id)
+        ORDER BY d.nct_id
+        """
+    ).fetchall()
+
+    suspicious, unparsed, normal = [], [], []
+    for nct_id, dur, max_days, num_po, frames in rows:
+        rec = {
+            "nct_id": nct_id,
+            "duration_days": dur,
+            "primary_outcome_max_days": "" if max_days is None else max_days,
+            "num_primary_outcomes": num_po,
+            "primary_time_frames": frames,
+            "url": f"https://clinicaltrials.gov/study/{nct_id}",
+        }
+        if max_days is None:
+            if num_po > 0:
+                unparsed.append(rec)
+        elif max_days > dur or max_days >= 3652.5 or _SUSPICIOUS_TEXT_RE.search(frames.lower()):
+            suspicious.append(rec)
+        else:
+            normal.append(rec)
+
+    rng = random.Random(seed)
+    out_rows = []
+    counts: dict[str, int] = {}
+    for bucket, pool in (("suspicious", suspicious), ("unparsed", unparsed), ("random", normal)):
+        picked = pool if len(pool) <= per_bucket else sorted(rng.sample(pool, per_bucket), key=lambda r: r["nct_id"])
+        counts[bucket] = len(picked)
+        out_rows.extend({"bucket": bucket, **r} for r in picked)
+
+    csv_path = Path(csv_path)
+    csv_path.parent.mkdir(parents=True, exist_ok=True)
+    with csv_path.open("w", newline="") as f:
+        w = csv.DictWriter(f, fieldnames=AUDIT_COLUMNS)
+        w.writeheader()
+        w.writerows(out_rows)
+    counts["total"] = len(out_rows)
+    return counts

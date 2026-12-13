@@ -218,7 +218,16 @@ def test_cli_against_local_snapshot(tmp_path):
 
     script = Path(__file__).resolve().parents[1] / "scripts" / "extract_phase3_duration_dataset.py"
     res = subprocess.run(
-        [sys.executable, str(script), "--data", str(data_dir), "--out", str(out_dir), "--upload"],
+        [
+            sys.executable,
+            str(script),
+            "--data",
+            str(data_dir),
+            "--out",
+            str(out_dir),
+            "--audit-outcomes",
+            "--upload",
+        ],
         capture_output=True,
         text=True,
         check=True,
@@ -227,7 +236,19 @@ def test_cli_against_local_snapshot(tmp_path):
     assert (out_dir / "phase3_completed.csv").exists()
     assert (out_dir / "phase3_completed.parquet").exists()
     assert (out_dir / "summary.json").exists()
+    assert (out_dir / "outcome_audit.csv").exists()
     assert store.get_json(duration_dataset.PREFIX + "summary.json")["rows"] == 3
+
+    with (out_dir / "outcome_audit.csv").open() as f:
+        audit_rows = list(csv.DictReader(f))
+    # NCT1: primary_outcome_max_days (730.5) > duration_days (366) -> suspicious
+    # NCT2: normal parsed -> random
+    # NCT3: 'At hospital discharge' -> unparsed
+    assert {(r["bucket"], r["nct_id"]) for r in audit_rows} == {
+        ("suspicious", "NCT1"),
+        ("random", "NCT2"),
+        ("unparsed", "NCT3"),
+    }
 
 
 def test_cli_handles_snapshot_without_condition_codes(tmp_path):

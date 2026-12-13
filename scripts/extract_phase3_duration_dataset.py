@@ -57,6 +57,17 @@ def main() -> None:
     )
     ap.add_argument("--out", default="phase3_duration_dataset", help="output directory")
     ap.add_argument(
+        "--audit-outcomes",
+        action="store_true",
+        help="write <out>/outcome_audit.csv (suspicious / unparsed / random samples) to hand-check time_frame parsing",
+    )
+    ap.add_argument(
+        "--audit-sample",
+        type=int,
+        default=30,
+        help="rows per bucket for --audit-outcomes (default: 30)",
+    )
+    ap.add_argument(
         "--upload",
         action="store_true",
         help=f"also upload outputs to {duration_dataset.PREFIX} in the data store",
@@ -99,6 +110,15 @@ def main() -> None:
                 include_estimated_dates=args.include_estimated_dates,
                 run_id=current["run_id"],
             )
+            audit_counts = (
+                duration_dataset.write_outcome_audit(
+                    con,
+                    out_dir / "outcome_audit.csv",
+                    per_bucket=args.audit_sample,
+                )
+                if args.audit_outcomes
+                else None
+            )
         finally:
             con.close()
 
@@ -126,6 +146,12 @@ def main() -> None:
         f"  wrote {out_dir / 'phase3_completed.csv'}, {out_dir / 'phase3_completed.parquet'}, "
         f"{out_dir / 'summary.json'}"
     )
+    if audit_counts is not None:
+        print(
+            f"  wrote {out_dir / 'outcome_audit.csv'} "
+            f"(suspicious: {audit_counts['suspicious']}, unparsed: {audit_counts['unparsed']}, "
+            f"random: {audit_counts['random']})"
+        )
     if args.upload:
         print(f"  uploaded to {store.location(duration_dataset.PREFIX)}")
 
