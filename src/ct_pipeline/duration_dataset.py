@@ -21,9 +21,17 @@ from .queries import _ICD10_CHAPTERS
 TABLES = ("studies", "study_condition_codes", "study_locations", "study_outcomes")
 DEFAULT_PHASES = ("PHASE3",)
 PREFIX = "analysis/phase3_duration/"
-UNIT_DAYS = {"day": 1.0, "week": 7.0, "month": 30.44, "year": 365.25}
-_NUM_UNIT_RE = re.compile(r"(\d+(?:\.\d+)?)\s*-?\s*(day|week|month|year)s?\b")
-_UNIT_NUM_RE = re.compile(r"\b(day|week|month|year)s?\s*(\d+(?:\.\d+)?)")
+UNIT_DAYS = {"hour": 1.0 / 24.0, "day": 1.0, "week": 7.0, "month": 30.44, "year": 365.25}
+_NUM = r"(?:(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?|\.\d+)"
+_UNIT = r"(?:hour|day|week|month|year)s?"
+_NUM_UNIT_LOOKAHEAD = rf"(?!{_NUM}\s*-?\s*{_UNIT}\b)"
+_LIST_SEP = r"(?:\s*,\s*(?:(?:and|&)\s+)?|\s+(?:and|&|to)\s+|\s*[-–/]\s*)"
+_FRAME_RE = re.compile(
+    rf"(?<![\d.,])(?:(?P<num>{_NUM})\s*-?\s*(?P<unit>{_UNIT})\b"
+    rf"|\b(?P<u_lead>{_UNIT})\s*(?P<nums>{_NUM_UNIT_LOOKAHEAD}{_NUM}(?:{_LIST_SEP}{_NUM_UNIT_LOOKAHEAD}{_NUM})*))(?![\d.])"
+)
+_PLAIN_NUM_RE = re.compile(_NUM)
+_COMPOUND_SEP_RE = re.compile(r"^\s+(?:and\s+)?$")
 CHAPTER_TITLES = {i: title for i, title in enumerate(_ICD10_CHAPTERS, start=1)}
 _CHAPTER_LIST_SQL = "[" + ", ".join("'" + t.replace("'", "''") + "'" for t in _ICD10_CHAPTERS) + "]"
 _CHAPTER_PIVOT_SQL = ",\n    ".join(
@@ -171,11 +179,28 @@ def frame_days(text: str | None) -> float | None:
     """Longest time span (in days) named in an outcome time frame ('Baseline up to Week 24' -> 168.0)."""
     best = None
     t = (text or "").lower()
-    matches = _NUM_UNIT_RE.findall(t) + [(n, u) for u, n in _UNIT_NUM_RE.findall(t)]
-    for num, unit in matches:
-        d = float(num) * UNIT_DAYS[unit]
-        if d < 365.25 * 30:
-            best = d if best is None else max(best, d)
+    prev_end = -1
+    prev_unit_days = 0.0
+    compound_days = 0.0
+    for m in _FRAME_RE.finditer(t):
+        if m.group("num") is not None:
+            unit_days = UNIT_DAYS[m.group("unit").rstrip("s")]
+            d = float(m.group("num").replace(",", "")) * unit_days
+            if prev_end >= 0 and unit_days < prev_unit_days and _COMPOUND_SEP_RE.match(t[prev_end : m.start()]):
+                compound_days += d
+            else:
+                compound_days = d
+            prev_end = m.end()
+            prev_unit_days = unit_days
+            if compound_days < 365.25 * 30:
+                best = compound_days if best is None else max(best, compound_days)
+        else:
+            prev_end = -1
+            unit_days = UNIT_DAYS[m.group("u_lead").rstrip("s")]
+            for num in _PLAIN_NUM_RE.findall(m.group("nums")):
+                d = float(num.replace(",", "")) * unit_days
+                if d < 365.25 * 30:
+                    best = d if best is None else max(best, d)
     return round(best, 1) if best is not None else None
 
 

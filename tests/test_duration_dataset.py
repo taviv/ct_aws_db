@@ -268,6 +268,12 @@ def test_cli_handles_snapshot_without_condition_codes(tmp_path):
 def test_frame_days_parsing():
     assert duration_dataset.frame_days("Baseline up to Week 24") == 168.0
     assert duration_dataset.frame_days("12-month follow-up") == 365.3
+    assert duration_dataset.frame_days("Up to 1 year 6 months") == 547.9
+    assert duration_dataset.frame_days("Up to 1,200 days") == 1200.0
+    assert duration_dataset.frame_days(".5 years") == 182.6
+    assert duration_dataset.frame_days("Weeks 4, 8, and 12") == 84.0
+    assert duration_dataset.frame_days("Week 4 and 6 months") == 182.6
+    assert duration_dataset.frame_days("48 hours") == 2.0
     assert duration_dataset.frame_days("Day 0") == 0.0
     assert duration_dataset.frame_days("Up to 50 years") is None
     assert duration_dataset.frame_days(None) is None
