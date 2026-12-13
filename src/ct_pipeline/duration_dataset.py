@@ -24,19 +24,75 @@ from .queries import _ICD10_CHAPTERS
 TABLES = ("studies", "study_condition_codes", "study_locations", "study_outcomes")
 DEFAULT_PHASES = ("PHASE3",)
 PREFIX = "analysis/phase3_duration/"
-UNIT_DAYS = {"hour": 1.0 / 24.0, "day": 1.0, "week": 7.0, "month": 30.44, "year": 365.25}
+UNIT_DAYS = {
+    "minute": 1.0 / 1440.0,
+    "min": 1.0 / 1440.0,
+    "hour": 1.0 / 24.0,
+    "hr": 1.0 / 24.0,
+    "day": 1.0,
+    "week": 7.0,
+    "wk": 7.0,
+    "month": 30.44,
+    "mo": 30.44,
+    "year": 365.25,
+    "yr": 365.25,
+}
+_WORD_NUMS = {
+    "one": 1.0,
+    "two": 2.0,
+    "three": 3.0,
+    "four": 4.0,
+    "five": 5.0,
+    "six": 6.0,
+    "seven": 7.0,
+    "eight": 8.0,
+    "nine": 9.0,
+    "ten": 10.0,
+    "eleven": 11.0,
+    "twelve": 12.0,
+    "thirteen": 13.0,
+    "fourteen": 14.0,
+    "fifteen": 15.0,
+    "sixteen": 16.0,
+    "seventeen": 17.0,
+    "eighteen": 18.0,
+    "nineteen": 19.0,
+    "twenty": 20.0,
+    "twenty-four": 24.0,
+    "thirty": 30.0,
+    "thirty-six": 36.0,
+    "forty-eight": 48.0,
+    "sixty": 60.0,
+    "seventy-two": 72.0,
+}
+_WORD_NUM = "(?:" + "|".join(sorted(_WORD_NUMS, key=len, reverse=True)) + ")"
 _NUM = r"(?:(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?|\.\d+)"
-_UNIT = r"(?:hour|day|week|month|year)s?"
-_NUM_UNIT_SEP = r"(?:\s+|-)"
-_NUM_UNIT_LOOKAHEAD = rf"(?!{_NUM}{_NUM_UNIT_SEP}{_UNIT}\b)"
+_UNIT_FULL = r"(?:minute|hour|day|week|month|year)s?"
+_UNIT_ANY = r"(?:minute|min|hour|hr|day|week|wk|month|mo|year|yr)s?"
+_NUM_UNIT_SEP = r"(?:(?:st|nd|rd|th)(?:\s+|-)|\s*|-)"
+_WORD_UNIT_SEP = r"(?:\s+|-)"
+_NUM_UNIT_LOOKAHEAD = rf"(?!\+?{_NUM}{_NUM_UNIT_SEP}{_UNIT_ANY}\b)"
 _LIST_SEP = r"(?:\s*,\s*(?:(?:and|&)\s+)?|\s+(?:and|&|to)\s+|\s*[-–/]\s*)"
 _FRAME_RE = re.compile(
-    rf"(?:(?<!\d,)(?<![\d.])(?P<num>{_NUM}){_NUM_UNIT_SEP}(?P<unit>{_UNIT})\b"
-    rf"|\b(?P<u_lead>{_UNIT})\s*(?P<nums>{_NUM_UNIT_LOOKAHEAD}{_NUM}"
-    rf"(?:{_LIST_SEP}{_NUM_UNIT_LOOKAHEAD}{_NUM})*)(?!\d|\.\d))"
+    rf"(?:(?<!\d,)(?<![a-z\d.])(?P<num>{_NUM}){_NUM_UNIT_SEP}(?P<unit>{_UNIT_ANY})\b"
+    rf"|\b(?P<wnum>{_WORD_NUM}){_WORD_UNIT_SEP}(?P<wunit>{_UNIT_FULL})\b"
+    rf"|\b(?P<u_lead>{_UNIT_FULL})\s*(?P<nums>{_NUM_UNIT_LOOKAHEAD}\+?{_NUM}"
+    rf"(?:{_LIST_SEP}{_NUM_UNIT_LOOKAHEAD}\+?{_NUM})*)(?!\d|\.\d))"
 )
 _PLAIN_NUM_RE = re.compile(_NUM)
 _COMPOUND_SEP_RE = re.compile(r"^\s+(?:and\s+)?$")
+_CYCLE_UNIT = r"(?:day|week|month)s?"
+_CYCLE_NUM = rf"(?:{_NUM}|{_WORD_NUM})"
+_CYCLE_LEN_RE = re.compile(
+    rf"(?:\b(?:(?:each|every|per|one|1|a)\s+cycle|cycle\s+length)\s*(?:is|of|lasts?|=|:)?\s*"
+    rf"(?P<n1>{_CYCLE_NUM})(?:\s+|-)(?P<u1>{_CYCLE_UNIT})\b"
+    rf"|\b(?P<n2>{_CYCLE_NUM})(?:\s+|-)(?P<u2>{_CYCLE_UNIT})"
+    rf"(?:\s+(?:(?:treatment|chemotherapy|dosing)\s+)?cycles?|\s*(?:per|/|\s+for\s+each)\s+cycle)\b)"
+)
+_CYCLE_COUNT_RE = re.compile(
+    rf"(?:\bcycles?\s*(?P<c_nums>{_NUM_UNIT_LOOKAHEAD}\d+(?:{_LIST_SEP}{_NUM_UNIT_LOOKAHEAD}\d+)*)(?!\d)"
+    rf"|\b(?P<c_num>\d+|{_WORD_NUM})(?:\s+|-)cycles?\b)"
+)
 _SUSPICIOUS_TEXT_RE = re.compile(r"\b(?:age|ages|cycle|cycles)\b")
 AUDIT_COLUMNS = [
     "bucket",
@@ -199,6 +255,34 @@ LEFT JOIN _phase3_primary_outcomes po USING (nct_id)
 """
 
 
+def _parse_num(raw: str) -> float:
+    return _WORD_NUMS[raw] if raw in _WORD_NUMS else float(raw.replace(",", ""))
+
+
+def _cycle_span_days(t: str) -> float | None:
+    cycle_len = None
+    for m in _CYCLE_LEN_RE.finditer(t):
+        raw_n, raw_u = (m.group("n1"), m.group("u1")) if m.group("n1") is not None else (m.group("n2"), m.group("u2"))
+        days = _parse_num(raw_n) * UNIT_DAYS[raw_u.rstrip("s")]
+        if 0 < days <= 365.25:
+            cycle_len = days if cycle_len is None else max(cycle_len, days)
+    if cycle_len is None:
+        return None
+    max_cycles = None
+    for m in _CYCLE_COUNT_RE.finditer(t):
+        if m.group("c_nums") is not None:
+            for num in _PLAIN_NUM_RE.findall(m.group("c_nums")):
+                n = float(num)
+                max_cycles = n if max_cycles is None else max(max_cycles, n)
+        else:
+            n = _parse_num(m.group("c_num"))
+            max_cycles = n if max_cycles is None else max(max_cycles, n)
+    if max_cycles is None:
+        return None
+    total = max_cycles * cycle_len
+    return total if total < 365.25 * 30 else None
+
+
 def frame_days(text: str | None) -> float | None:
     """Longest time span (in days) named in an outcome time frame ('Baseline up to Week 24' -> 168.0)."""
     best = None
@@ -207,9 +291,11 @@ def frame_days(text: str | None) -> float | None:
     prev_unit_days = 0.0
     compound_days = 0.0
     for m in _FRAME_RE.finditer(t):
-        if m.group("num") is not None:
-            unit_days = UNIT_DAYS[m.group("unit").rstrip("s")]
-            d = float(m.group("num").replace(",", "")) * unit_days
+        if m.group("num") is not None or m.group("wnum") is not None:
+            raw_num = m.group("num") if m.group("num") is not None else m.group("wnum")
+            raw_unit = m.group("unit") if m.group("num") is not None else m.group("wunit")
+            unit_days = UNIT_DAYS[raw_unit.rstrip("s")]
+            d = _parse_num(raw_num) * unit_days
             if prev_end >= 0 and unit_days < prev_unit_days and _COMPOUND_SEP_RE.match(t[prev_end : m.start()]):
                 compound_days += d
             else:
@@ -225,6 +311,9 @@ def frame_days(text: str | None) -> float | None:
                 d = float(num.replace(",", "")) * unit_days
                 if d < 365.25 * 30:
                     best = d if best is None else max(best, d)
+    cycle_days = _cycle_span_days(t)
+    if cycle_days is not None:
+        best = cycle_days if best is None else max(best, cycle_days)
     return round(best, 1) if best is not None else None
 
 

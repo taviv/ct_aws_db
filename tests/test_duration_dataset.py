@@ -312,6 +312,30 @@ def test_frame_days_parsing():
     assert duration_dataset.frame_days("Week 4 - Week 24") == 168.0
     assert duration_dataset.frame_days("Week 1,Week 24") == 168.0
     assert duration_dataset.frame_days("48 hours") == 2.0
+    assert duration_dataset.frame_days("24hrs, 1 week") == 7.0
+    assert duration_dataset.frame_days("30 minutes after brushing") == 0.0
+    assert duration_dataset.frame_days("120 minutes") == 0.1
+    assert duration_dataset.frame_days("Two years") == 730.5
+    assert duration_dataset.frame_days("One year and six months") == 547.9
+    assert duration_dataset.frame_days("Baseline, two and three months") == 91.3
+    assert duration_dataset.frame_days("Eight weeks") == 56.0
+    assert duration_dataset.frame_days("up to seven days after delivery.") == 7.0
+    assert duration_dataset.frame_days("6months after surgery") == 182.6
+    assert duration_dataset.frame_days("9-12weeks") == 84.0
+    assert duration_dataset.frame_days("At the 16th week after administration.") == 112.0
+    assert duration_dataset.frame_days("conditioning (day +7 to day +14) through discharge (day +60)") == 60.0
+    assert duration_dataset.frame_days("Cycle 2, cycle 4, cycle 6(each cycle is 21 days).") == 126.0
+    assert (
+        duration_dataset.frame_days("Cycle 1 Day 1, up to Day 42 of chemotherapy cycle 2 (Cycle length = 42 days)")
+        == 84.0
+    )
+    assert duration_dataset.frame_days("At the end of Cycle 6 (each cycle is 21 days)") == 126.0
+    assert duration_dataset.frame_days("3 cycles (3 months / one month for each cycle)") == 91.3
+    assert duration_dataset.frame_days("6 cycles of 21-day treatment cycles") == 126.0
+    assert duration_dataset.frame_days("Cycle 1 and 21 days") == 21.0
+    assert duration_dataset.frame_days("Baseline to the 3rd menstrual cycle") is None
+    assert duration_dataset.frame_days("B1MO protocol") is None
+    assert duration_dataset.frame_days("min 5 patients") is None
     assert duration_dataset.frame_days("Day 0") == 0.0
     assert duration_dataset.frame_days("Up to 50 years") is None
     assert duration_dataset.frame_days(None) is None
