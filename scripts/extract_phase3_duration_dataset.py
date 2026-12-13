@@ -114,8 +114,11 @@ def main() -> None:
     rows = summary["rows"]
     coded = summary["coded_rows"]
     pct = (100.0 * coded / rows) if rows else 0.0
+    parsed_outcomes = rows - summary["missing"]["primary_outcome_max_days"]
+    outcome_pct = (100.0 * parsed_outcomes / rows) if rows else 0.0
     print(f"Snapshot {current['run_id']}: {rows:,} completed {', '.join(summary['phases'])} trials")
     print(f"  ICD-10-CM coded: {coded:,} ({pct:.1f}%), multi-chapter: {summary['multi_chapter_rows']:,}")
+    print(f"  primary_outcome_max_days parsed: {parsed_outcomes:,} ({outcome_pct:.1f}%)")
     if summary["duration_days"]:
         d = summary["duration_days"]
         print(f"  duration_days: median {d['median']:.0f} (IQR {d['p25']:.0f}–{d['p75']:.0f}, max {d['max']:,})")

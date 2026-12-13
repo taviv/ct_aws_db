@@ -103,6 +103,18 @@ def _seed_db(con: duckdb.DuckDBPyConnection) -> None:
         ('NCT4', 'ICD10CM', 'G20', 6, 'exact')
         """
     )
+    con.execute("CREATE TABLE study_outcomes (nct_id VARCHAR, outcome_type VARCHAR, time_frame VARCHAR)")
+    con.execute(
+        """
+        INSERT INTO study_outcomes VALUES
+        ('NCT1', 'primary', 'Baseline up to Week 24'),
+        ('NCT1', 'primary', 'Up to 2 years'),
+        ('NCT1', 'secondary', 'Up to 5 years'),
+        ('NCT2', 'primary', 'Month 6'),
+        ('NCT2', 'primary', 'Through end of study'),
+        ('NCT3', 'primary', 'At hospital discharge')
+        """
+    )
 
 
 def test_filtering_and_feature_extraction():
@@ -123,12 +135,14 @@ def test_filtering_and_feature_extraction():
     assert nct1["num_locations"] == 3 and nct1["num_countries"] == 2
     assert nct1["sponsor_name"] == "Acme Pharma" and nct1["sponsor_class"] == "INDUSTRY"
     assert nct1["num_subjects"] == 500 and nct1["study_type"] == "INTERVENTIONAL"
+    assert nct1["num_primary_outcomes"] == 2 and nct1["primary_outcome_max_days"] == 730.5
     assert nct1["start_date"] == date(2020, 1, 1) and nct1["start_year"] == 2020
     assert "completion_date" not in nct1
 
     assert nct2["icd10_chapter"] == 4
     assert nct2["icd10_chapters"] == "4;10"
     assert nct2["num_locations"] == 1 and nct2["num_countries"] == 1
+    assert nct2["num_primary_outcomes"] == 2 and nct2["primary_outcome_max_days"] == 182.6
 
     # Uncoded study with zero locations and legacy NULL date types is retained by default
     assert nct3["icd10_chapter"] is None
@@ -136,6 +150,7 @@ def test_filtering_and_feature_extraction():
     assert nct3["icd10_chapters"] == ""
     assert nct3["num_icd10_chapters"] == 0
     assert nct3["num_locations"] == 0 and nct3["num_countries"] == 0
+    assert nct3["num_primary_outcomes"] == 1 and nct3["primary_outcome_max_days"] is None
     assert nct3["study_type"] == "OBSERVATIONAL"
     assert all(nct3[f"icd10_ch_{i:02d}"] == 0 for i in range(1, 23))
 
@@ -170,6 +185,7 @@ def test_write_dataset_outputs_csv_parquet_and_summary(tmp_path):
     assert summary["duration_days"]["min"] == 365
     assert summary["duration_days"]["max"] == 731
     assert summary["missing"]["icd10_chapter"] == 1
+    assert summary["missing"]["primary_outcome_max_days"] == 1
     assert summary["by_study_type"] == {"INTERVENTIONAL": 2, "OBSERVATIONAL": 1}
 
     with (out_dir / "phase3_completed.csv").open() as f:
@@ -221,7 +237,7 @@ def test_cli_handles_snapshot_without_condition_codes(tmp_path):
     con = duckdb.connect()
     _seed_db(con)
     tables = {}
-    for table in ("studies", "study_locations"):
+    for table in ("studies", "study_locations", "study_outcomes"):
         p = tmp_path / f"{table}.parquet"
         con.execute(f"COPY {table} TO '{p}' (FORMAT parquet)")
         key = f"curated/r0/{table}/data.parquet"
@@ -247,3 +263,11 @@ def test_cli_handles_snapshot_without_condition_codes(tmp_path):
     )
     assert fail.returncode != 0
     assert "study_condition_codes" in fail.stderr
+
+
+def test_frame_days_parsing():
+    assert duration_dataset.frame_days("Baseline up to Week 24") == 168.0
+    assert duration_dataset.frame_days("12-month follow-up") == 365.3
+    assert duration_dataset.frame_days("Day 0") == 0.0
+    assert duration_dataset.frame_days("Up to 50 years") is None
+    assert duration_dataset.frame_days(None) is None

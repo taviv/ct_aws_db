@@ -9,6 +9,7 @@ and study dates. Uses only DuckDB and the Python standard library.
 """
 
 import json
+import re
 from datetime import date
 from pathlib import Path
 
@@ -17,9 +18,12 @@ import duckdb
 from .llm_run import PHASE_ALIASES
 from .queries import _ICD10_CHAPTERS
 
-TABLES = ("studies", "study_condition_codes", "study_locations")
+TABLES = ("studies", "study_condition_codes", "study_locations", "study_outcomes")
 DEFAULT_PHASES = ("PHASE3",)
 PREFIX = "analysis/phase3_duration/"
+UNIT_DAYS = {"day": 1.0, "week": 7.0, "month": 30.44, "year": 365.25}
+_NUM_UNIT_RE = re.compile(r"(\d+(?:\.\d+)?)\s*-?\s*(day|week|month|year)s?\b")
+_UNIT_NUM_RE = re.compile(r"\b(day|week|month|year)s?\s*(\d+(?:\.\d+)?)")
 CHAPTER_TITLES = {i: title for i, title in enumerate(_ICD10_CHAPTERS, start=1)}
 _CHAPTER_LIST_SQL = "[" + ", ".join("'" + t.replace("'", "''") + "'" for t in _ICD10_CHAPTERS) + "]"
 _CHAPTER_PIVOT_SQL = ",\n    ".join(
@@ -49,6 +53,8 @@ COLUMNS = [
     "allocation",
     "intervention_model",
     "masking",
+    "num_primary_outcomes",
+    "primary_outcome_max_days",
     "start_date",
     "start_year",
     *(f"icd10_ch_{i:02d}" for i in range(1, len(_ICD10_CHAPTERS) + 1)),
@@ -147,6 +153,8 @@ SELECT
     s.allocation,
     s.intervention_model,
     s.masking,
+    coalesce(po.num_primary_outcomes, 0)::INTEGER AS num_primary_outcomes,
+    po.primary_outcome_max_days,
     s.start_date,
     s.start_year,
     {_CHAPTER_PIVOT_SQL}
@@ -154,8 +162,53 @@ FROM filtered_studies s
 LEFT JOIN loc USING (nct_id)
 LEFT JOIN primary_chapter pc USING (nct_id)
 LEFT JOIN chapter_multi ch USING (nct_id)
+LEFT JOIN _phase3_primary_outcomes po USING (nct_id)
 {coded_filter}ORDER BY s.nct_id
 """
+
+
+def frame_days(text: str | None) -> float | None:
+    """Longest time span (in days) named in an outcome time frame ('Baseline up to Week 24' -> 168.0)."""
+    best = None
+    t = (text or "").lower()
+    matches = _NUM_UNIT_RE.findall(t) + [(n, u) for u, n in _UNIT_NUM_RE.findall(t)]
+    for num, unit in matches:
+        d = float(num) * UNIT_DAYS[unit]
+        if d < 365.25 * 30:
+            best = d if best is None else max(best, d)
+    return round(best, 1) if best is not None else None
+
+
+def _populate_primary_outcomes(con: duckdb.DuckDBPyConnection, phase_list: list[str]) -> None:
+    con.execute(
+        "CREATE OR REPLACE TEMP TABLE _phase3_primary_outcomes ("
+        "nct_id VARCHAR, num_primary_outcomes INTEGER, primary_outcome_max_days DOUBLE)"
+    )
+    rows = con.execute(
+        """
+        SELECT o.nct_id, o.time_frame
+        FROM study_outcomes o
+        JOIN studies s USING (nct_id)
+        WHERE lower(o.outcome_type) = 'primary'
+          AND s.overall_status = 'COMPLETED'
+          AND list_contains(?::VARCHAR[], s.phase_group)
+        """,
+        [phase_list],
+    ).fetchall()
+    counts: dict[str, int] = {}
+    longest: dict[str, float] = {}
+    for nct_id, tf in rows:
+        counts[nct_id] = counts.get(nct_id, 0) + 1
+        d = frame_days(tf)
+        if d is not None:
+            prev = longest.get(nct_id)
+            if prev is None or d > prev:
+                longest[nct_id] = d
+    if counts:
+        con.executemany(
+            "INSERT INTO _phase3_primary_outcomes VALUES (?, ?, ?)",
+            [(nct_id, cnt, longest.get(nct_id)) for nct_id, cnt in counts.items()],
+        )
 
 
 def normalize_phases(phases) -> list[str]:
@@ -176,6 +229,7 @@ def build_dataset_table(
 ) -> int:
     """Create a temp table ``table_name`` with the extracted dataset and return its row count."""
     phase_list = normalize_phases(phases)
+    _populate_primary_outcomes(con, phase_list)
     sql = _dataset_sql(coded_only=coded_only, include_estimated_dates=include_estimated_dates)
     con.execute(f"CREATE OR REPLACE TEMP TABLE {table_name} AS {sql}", [phase_list])
     return con.execute(f"SELECT count(*) FROM {table_name}").fetchone()[0]
@@ -251,6 +305,7 @@ def summarize_dataset(
         "allocation",
         "intervention_model",
         "masking",
+        "primary_outcome_max_days",
     ]
     missing_expr = ", ".join(f"count(*) FILTER (WHERE {c} IS NULL)" for c in missing_cols)
     missing_vals = con.execute(f"SELECT {missing_expr} FROM {table_name}").fetchone()
