@@ -332,6 +332,14 @@ def test_frame_days_parsing():
     assert duration_dataset.frame_days("At the end of Cycle 6 (each cycle is 21 days)") == 126.0
     assert duration_dataset.frame_days("3 cycles (3 months / one month for each cycle)") == 91.3
     assert duration_dataset.frame_days("6 cycles of 21-day treatment cycles") == 126.0
+    assert duration_dataset.frame_days("Cycle 6 Day 21 (each cycle is 21 days)") == 126.0
+    assert duration_dataset.frame_days("five 21-day cycles") == 105.0
+    assert duration_dataset.frame_days("6 cycles (21 days/cycle)") == 126.0
+    assert duration_dataset.frame_days("6 cycles, 21 days each") == 126.0
+    assert duration_dataset.frame_days("6 cycles (.5 month per cycle)") == 91.3
+    assert (
+        duration_dataset.frame_days("Arm A: 6 cycles (14 days per cycle); Arm B: 4 cycles (28 days per cycle)") == 112.0
+    )
     assert duration_dataset.frame_days("Cycle 1 and 21 days") == 21.0
     assert duration_dataset.frame_days("Baseline to the 3rd menstrual cycle") is None
     assert duration_dataset.frame_days("B1MO protocol") is None

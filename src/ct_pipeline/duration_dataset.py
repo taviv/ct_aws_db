@@ -83,15 +83,18 @@ _PLAIN_NUM_RE = re.compile(_NUM)
 _COMPOUND_SEP_RE = re.compile(r"^\s+(?:and\s+)?$")
 _CYCLE_UNIT = r"(?:day|week|month)s?"
 _CYCLE_NUM = rf"(?:{_NUM}|{_WORD_NUM})"
+_CYCLE_UNIT_TAIL = rf"(?!\d+{_NUM_UNIT_SEP}{_UNIT_ANY}\b(?!\s*\+?\d))"
+_CYCLE_QUAL = rf"(?:(?:\s+|-){_CYCLE_NUM}(?:\s+|-){_CYCLE_UNIT}(?:\s+(?:treatment|chemotherapy|dosing))?)"
 _CYCLE_LEN_RE = re.compile(
     rf"(?:\b(?:(?:each|every|per|one|1|a)\s+cycle|cycle\s+length)\s*(?:is|of|lasts?|=|:)?\s*"
-    rf"(?P<n1>{_CYCLE_NUM})(?:\s+|-)(?P<u1>{_CYCLE_UNIT})\b"
-    rf"|\b(?P<n2>{_CYCLE_NUM})(?:\s+|-)(?P<u2>{_CYCLE_UNIT})"
-    rf"(?:\s+(?:(?:treatment|chemotherapy|dosing)\s+)?cycles?|\s*(?:per|/|\s+for\s+each)\s+cycle)\b)"
+    rf"(?<!\d,)(?<![a-z\d.])(?P<n1>{_CYCLE_NUM})(?:\s+|-)(?P<u1>{_CYCLE_UNIT})\b"
+    rf"|(?<!\d,)(?<![a-z\d.])(?P<n2>{_CYCLE_NUM})(?:\s+|-)(?P<u2>{_CYCLE_UNIT})"
+    rf"(?:\s+(?:(?:treatment|chemotherapy|dosing)\s+)?cycles?"
+    rf"|\s*(?:per|for\s+each)\s+cycle|\s*/\s*cycle|\s+each)\b)"
 )
 _CYCLE_COUNT_RE = re.compile(
-    rf"(?:\bcycles?\s*(?P<c_nums>{_NUM_UNIT_LOOKAHEAD}\d+(?:{_LIST_SEP}{_NUM_UNIT_LOOKAHEAD}\d+)*)(?!\d)"
-    rf"|\b(?P<c_num>\d+|{_WORD_NUM})(?:\s+|-)cycles?\b)"
+    rf"(?:\bcycles?\s*(?P<c_nums>{_CYCLE_UNIT_TAIL}\d+(?:{_LIST_SEP}{_CYCLE_UNIT_TAIL}\d+)*)(?!\d)"
+    rf"|\b(?P<c_num>\d+|{_WORD_NUM}){_CYCLE_QUAL}?(?:\s+|-)cycles?\b)"
 )
 _SUSPICIOUS_TEXT_RE = re.compile(r"\b(?:age|ages|cycle|cycles)\b")
 AUDIT_COLUMNS = [
@@ -260,27 +263,27 @@ def _parse_num(raw: str) -> float:
 
 
 def _cycle_span_days(t: str) -> float | None:
-    cycle_len = None
+    lengths: list[tuple[int, float]] = []
     for m in _CYCLE_LEN_RE.finditer(t):
         raw_n, raw_u = (m.group("n1"), m.group("u1")) if m.group("n1") is not None else (m.group("n2"), m.group("u2"))
         days = _parse_num(raw_n) * UNIT_DAYS[raw_u.rstrip("s")]
         if 0 < days <= 365.25:
-            cycle_len = days if cycle_len is None else max(cycle_len, days)
-    if cycle_len is None:
+            lengths.append(((m.start() + m.end()) // 2, days))
+    if not lengths:
         return None
-    max_cycles = None
+    best = None
     for m in _CYCLE_COUNT_RE.finditer(t):
+        pos = (m.start() + m.end()) // 2
+        cycle_len = min(lengths, key=lambda item: abs(item[0] - pos))[1]
         if m.group("c_nums") is not None:
-            for num in _PLAIN_NUM_RE.findall(m.group("c_nums")):
-                n = float(num)
-                max_cycles = n if max_cycles is None else max(max_cycles, n)
+            counts = [float(num) for num in _PLAIN_NUM_RE.findall(m.group("c_nums"))]
         else:
-            n = _parse_num(m.group("c_num"))
-            max_cycles = n if max_cycles is None else max(max_cycles, n)
-    if max_cycles is None:
-        return None
-    total = max_cycles * cycle_len
-    return total if total < 365.25 * 30 else None
+            counts = [_parse_num(m.group("c_num"))]
+        for n in counts:
+            total = n * cycle_len
+            if total < 365.25 * 30:
+                best = total if best is None else max(best, total)
+    return best
 
 
 def frame_days(text: str | None) -> float | None:
