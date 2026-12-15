@@ -117,6 +117,108 @@ _CHAPTER_AGG_SQL = ",\n        ".join(
     for i in range(1, len(_ICD10_CHAPTERS) + 1)
 )
 
+REGION_COUNTRIES: dict[str, tuple[str, ...]] = {
+    "has_us": ("United States", "United States of America", "Puerto Rico"),
+    "has_canada": ("Canada",),
+    "has_eu_uk": (
+        "Austria",
+        "Belgium",
+        "Bulgaria",
+        "Croatia",
+        "Cyprus",
+        "Czechia",
+        "Czech Republic",
+        "Denmark",
+        "Estonia",
+        "Finland",
+        "France",
+        "Germany",
+        "Greece",
+        "Hungary",
+        "Iceland",
+        "Ireland",
+        "Italy",
+        "Latvia",
+        "Liechtenstein",
+        "Lithuania",
+        "Luxembourg",
+        "Malta",
+        "Netherlands",
+        "Norway",
+        "Poland",
+        "Portugal",
+        "Romania",
+        "Slovakia",
+        "Slovenia",
+        "Spain",
+        "Sweden",
+        "Switzerland",
+        "United Kingdom",
+    ),
+    "has_china": ("China", "Hong Kong", "Macau"),
+    "has_japan": ("Japan",),
+    "has_latam": (
+        "Argentina",
+        "Bolivia",
+        "Brazil",
+        "Chile",
+        "Colombia",
+        "Costa Rica",
+        "Cuba",
+        "Dominican Republic",
+        "Ecuador",
+        "El Salvador",
+        "Guatemala",
+        "Honduras",
+        "Mexico",
+        "Nicaragua",
+        "Panama",
+        "Paraguay",
+        "Peru",
+        "Uruguay",
+        "Venezuela",
+    ),
+    "has_apac_other": (
+        "Australia",
+        "New Zealand",
+        "South Korea",
+        "Korea, Republic of",
+        "Taiwan",
+        "India",
+        "Singapore",
+        "Thailand",
+        "Malaysia",
+        "Philippines",
+        "Vietnam",
+        "Indonesia",
+        "Pakistan",
+        "Bangladesh",
+        "Sri Lanka",
+    ),
+}
+REGION_COLUMNS = (*REGION_COUNTRIES.keys(), "has_other_region")
+
+
+def _sql_in_list(values: tuple[str, ...]) -> str:
+    return "(" + ", ".join("'" + v.replace("'", "''") + "'" for v in values) + ")"
+
+
+_ALL_NAMED_COUNTRIES_SQL = _sql_in_list(tuple(c for cs in REGION_COUNTRIES.values() for c in cs))
+_US_COUNTRIES_SQL = _sql_in_list(REGION_COUNTRIES["has_us"])
+_REGION_AGG_SQL = ",\n        ".join(
+    [
+        *(
+            f"max(CASE WHEN country IN {_sql_in_list(cs)} THEN 1 ELSE 0 END) AS {col}"
+            for col, cs in REGION_COUNTRIES.items()
+        ),
+        (
+            f"max(CASE WHEN country IS NOT NULL AND country NOT IN {_ALL_NAMED_COUNTRIES_SQL} "
+            "THEN 1 ELSE 0 END) AS has_other_region"
+        ),
+    ]
+)
+_REGION_PIVOT_SQL = ",\n    ".join(f"coalesce(loc.{col}, 0)::INTEGER AS {col}" for col in REGION_COLUMNS)
+
 COLUMNS = [
     "nct_id",
     "overall_status",
@@ -127,6 +229,13 @@ COLUMNS = [
     "num_icd10_chapters",
     "num_locations",
     "num_countries",
+    "has_no_locations",
+    "is_multicountry",
+    "subjects_per_location",
+    "locations_per_country",
+    "us_location_share",
+    "top_country_share",
+    *REGION_COLUMNS,
     "sponsor_name",
     "sponsor_class",
     "num_subjects",
@@ -181,11 +290,24 @@ WITH filtered_studies AS (
     FROM studies s
     WHERE list_contains(?::VARCHAR[], s.phase_group)
 {status_filter}{date_filter}),
+loc_country AS (
+    SELECT nct_id, country, count(*)::INTEGER AS country_locations
+    FROM study_locations
+    WHERE country IS NOT NULL
+    GROUP BY nct_id, country
+),
+loc_top AS (
+    SELECT nct_id, max(country_locations)::INTEGER AS top_country_locations
+    FROM loc_country
+    GROUP BY nct_id
+),
 loc AS (
     SELECT
         nct_id,
         count(*)::INTEGER AS num_locations,
-        count(DISTINCT country)::INTEGER AS num_countries
+        count(DISTINCT country)::INTEGER AS num_countries,
+        sum(CASE WHEN country IN {_US_COUNTRIES_SQL} THEN 1 ELSE 0 END)::INTEGER AS us_locations,
+        {_REGION_AGG_SQL}
     FROM study_locations
     GROUP BY nct_id
 ),
@@ -233,6 +355,25 @@ SELECT
     coalesce(ch.num_icd10_chapters, 0)::INTEGER AS num_icd10_chapters,
     coalesce(loc.num_locations, 0)::INTEGER AS num_locations,
     coalesce(loc.num_countries, 0)::INTEGER AS num_countries,
+    CASE WHEN coalesce(loc.num_locations, 0) = 0 THEN 1 ELSE 0 END::INTEGER AS has_no_locations,
+    CASE WHEN coalesce(loc.num_countries, 0) > 1 THEN 1 ELSE 0 END::INTEGER AS is_multicountry,
+    CASE
+        WHEN loc.num_locations > 0 AND s.num_subjects IS NOT NULL
+        THEN round(s.num_subjects::DOUBLE / loc.num_locations, 4)
+    END AS subjects_per_location,
+    CASE
+        WHEN loc.num_countries > 0
+        THEN round(loc.num_locations::DOUBLE / loc.num_countries, 4)
+    END AS locations_per_country,
+    CASE
+        WHEN loc.num_locations > 0
+        THEN round(loc.us_locations::DOUBLE / loc.num_locations, 4)
+    END AS us_location_share,
+    CASE
+        WHEN loc.num_locations > 0 AND lt.top_country_locations IS NOT NULL
+        THEN round(lt.top_country_locations::DOUBLE / loc.num_locations, 4)
+    END AS top_country_share,
+    {_REGION_PIVOT_SQL},
     s.sponsor_name,
     s.sponsor_class,
     s.num_subjects,
@@ -252,6 +393,7 @@ SELECT
     {_CHAPTER_PIVOT_SQL}
 FROM filtered_studies s
 LEFT JOIN loc USING (nct_id)
+LEFT JOIN loc_top lt USING (nct_id)
 LEFT JOIN primary_chapter pc USING (nct_id)
 LEFT JOIN chapter_multi ch USING (nct_id)
 LEFT JOIN _phase3_primary_outcomes po USING (nct_id)
@@ -515,6 +657,10 @@ def summarize_dataset(
         ).fetchall()
     }
 
+    region_expr = ", ".join(f"coalesce(sum({col}), 0)" for col in REGION_COLUMNS)
+    region_vals = con.execute(f"SELECT {region_expr} FROM {table_name}").fetchone()
+    by_region = {col: int(v) for col, v in zip(REGION_COLUMNS, region_vals, strict=True)}
+
     return {
         "run_id": run_id,
         "generated_at": date.today().isoformat(),
@@ -531,6 +677,7 @@ def summarize_dataset(
         "duration_days": duration_stats,
         "missing": missing,
         "by_overall_status": by_status,
+        "by_region": by_region,
         "by_primary_icd10_chapter": chapters,
         "by_sponsor_class": sponsor_classes,
         "by_study_type": study_types,
