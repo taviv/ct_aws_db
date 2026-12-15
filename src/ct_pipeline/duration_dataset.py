@@ -21,7 +21,14 @@ import duckdb
 from .llm_run import PHASE_ALIASES
 from .queries import _ICD10_CHAPTERS
 
-TABLES = ("studies", "study_condition_codes", "study_locations", "study_outcomes")
+TABLES = (
+    "studies",
+    "study_condition_codes",
+    "study_interventions",
+    "study_locations",
+    "study_outcomes",
+    "study_text",
+)
 DEFAULT_PHASES = ("PHASE3",)
 PREFIX = "analysis/phase3_duration/"
 UNIT_DAYS = {
@@ -98,6 +105,18 @@ _CYCLE_COUNT_RE = re.compile(
     rf"|\b(?P<c_num>\d+|{_WORD_NUM}){_CYCLE_QUAL}?(?:\s+|-)cycles?\b)"
 )
 _SUSPICIOUS_TEXT_RE = re.compile(r"\b(?:age|ages|cycle|cycles)\b")
+_CRITERIA_HEADER_RE = re.compile(
+    r"^(?:key\s+)?(?:inclusion|exclusion)(?:\s+criteria)?\s*:?\s*$",
+    re.IGNORECASE,
+)
+_CRITERIA_BULLET_RE = re.compile(r"^(?:[\*\-\+\u2022\u2013\u2014]\s+|\d{1,3}[.)]\s+|[a-zA-Z][.)]\s+)")
+_BIOMARKER_RE = re.compile(
+    r"\b(?:biomarker|biomarkers|mutation|mutations|mutated|genomic|genotype|genetic\s+test|"
+    r"biopsy|biopsies|histologically\s+confirmed|cytologically\s+confirmed|pathologically\s+confirmed|"
+    r"central\s+lab(?:oratory)?|pd-?l1|her2|egfr|brca[12]?|alk|kras|braf|msi-?h|dmmr|"
+    r"molecular\s+(?:test|testing|profiling)|immunohistochemistry|ihc|fish|ngs)\b",
+    re.IGNORECASE,
+)
 AUDIT_COLUMNS = [
     "bucket",
     "nct_id",
@@ -238,6 +257,12 @@ COLUMNS = [
     "masking",
     "num_primary_outcomes",
     "primary_outcome_max_days",
+    "total_outcomes",
+    "total_criteria",
+    "num_interventions",
+    "has_dmc",
+    "requires_biomarker_or_biopsy",
+    "protocol_complexity_index",
     "start_date",
     "start_date_type",
     "completion_date_type",
@@ -272,6 +297,7 @@ WITH filtered_studies AS (
         s.allocation,
         s.intervention_model,
         s.masking,
+        CASE WHEN s.has_dmc THEN 1 ELSE 0 END::INTEGER AS has_dmc,
         s.start_date,
         s.start_date_type,
         s.completion_date_type,
@@ -331,57 +357,126 @@ chapter_multi AS (
         count(DISTINCT icd10_chapter)::INTEGER AS num_icd10_chapters
     FROM icd_rows
     GROUP BY nct_id
+),
+all_outcomes AS (
+    SELECT nct_id, count(*)::INTEGER AS total_outcomes
+    FROM study_outcomes
+    GROUP BY nct_id
+),
+interventions AS (
+    SELECT nct_id, count(*)::INTEGER AS num_interventions
+    FROM study_interventions
+    GROUP BY nct_id
+),
+base AS (
+    SELECT
+        s.nct_id,
+        s.overall_status,
+        s.duration_days,
+        pc.icd10_chapter,
+        coalesce(ch.num_icd10_chapters, 0)::INTEGER AS num_icd10_chapters,
+        coalesce(loc.num_locations, 0)::INTEGER AS num_locations,
+        coalesce(loc.num_countries, 0)::INTEGER AS num_countries,
+        CASE WHEN coalesce(loc.num_locations, 0) = 0 THEN 1 ELSE 0 END::INTEGER AS has_no_locations,
+        CASE WHEN coalesce(loc.num_countries, 0) > 1 THEN 1 ELSE 0 END::INTEGER AS is_multicountry,
+        CASE
+            WHEN loc.num_locations > 0 AND s.num_subjects IS NOT NULL
+            THEN round(s.num_subjects::DOUBLE / loc.num_locations, 4)
+        END AS subjects_per_location,
+        CASE
+            WHEN loc.num_countries > 0
+            THEN round(loc.num_locations::DOUBLE / loc.num_countries, 4)
+        END AS locations_per_country,
+        CASE
+            WHEN loc.num_locations > 0
+            THEN round(loc.us_locations::DOUBLE / loc.num_locations, 4)
+        END AS us_location_share,
+        CASE
+            WHEN loc.num_locations > 0 AND lt.top_country_locations IS NOT NULL
+            THEN round(lt.top_country_locations::DOUBLE / loc.num_locations, 4)
+        END AS top_country_share,
+        {_REGION_PIVOT_SQL},
+        s.sponsor_name,
+        s.sponsor_class,
+        s.num_subjects,
+        s.enrollment_type,
+        s.study_type,
+        s.phase_group,
+        s.primary_purpose,
+        s.allocation,
+        s.intervention_model,
+        s.masking,
+        coalesce(po.num_primary_outcomes, 0)::INTEGER AS num_primary_outcomes,
+        po.primary_outcome_max_days,
+        coalesce(ao.total_outcomes, 0)::INTEGER AS total_outcomes,
+        coalesce(el.total_criteria, 0)::INTEGER AS total_criteria,
+        coalesce(iv.num_interventions, 0)::INTEGER AS num_interventions,
+        s.has_dmc,
+        coalesce(el.requires_biomarker_or_biopsy, 0)::INTEGER AS requires_biomarker_or_biopsy,
+        s.start_date,
+        s.start_date_type,
+        s.completion_date_type,
+        s.start_year
+    FROM filtered_studies s
+    LEFT JOIN loc USING (nct_id)
+    LEFT JOIN loc_top lt USING (nct_id)
+    LEFT JOIN primary_chapter pc USING (nct_id)
+    LEFT JOIN chapter_multi ch USING (nct_id)
+    LEFT JOIN all_outcomes ao USING (nct_id)
+    LEFT JOIN interventions iv USING (nct_id)
+    LEFT JOIN _phase3_primary_outcomes po USING (nct_id)
+    LEFT JOIN _phase3_eligibility el USING (nct_id)
+    {coded_filter}
 )
 SELECT
-    s.nct_id,
-    s.overall_status,
-    s.duration_days,
-    pc.icd10_chapter,
-    coalesce(ch.num_icd10_chapters, 0)::INTEGER AS num_icd10_chapters,
-    coalesce(loc.num_locations, 0)::INTEGER AS num_locations,
-    coalesce(loc.num_countries, 0)::INTEGER AS num_countries,
-    CASE WHEN coalesce(loc.num_locations, 0) = 0 THEN 1 ELSE 0 END::INTEGER AS has_no_locations,
-    CASE WHEN coalesce(loc.num_countries, 0) > 1 THEN 1 ELSE 0 END::INTEGER AS is_multicountry,
-    CASE
-        WHEN loc.num_locations > 0 AND s.num_subjects IS NOT NULL
-        THEN round(s.num_subjects::DOUBLE / loc.num_locations, 4)
-    END AS subjects_per_location,
-    CASE
-        WHEN loc.num_countries > 0
-        THEN round(loc.num_locations::DOUBLE / loc.num_countries, 4)
-    END AS locations_per_country,
-    CASE
-        WHEN loc.num_locations > 0
-        THEN round(loc.us_locations::DOUBLE / loc.num_locations, 4)
-    END AS us_location_share,
-    CASE
-        WHEN loc.num_locations > 0 AND lt.top_country_locations IS NOT NULL
-        THEN round(lt.top_country_locations::DOUBLE / loc.num_locations, 4)
-    END AS top_country_share,
-    {_REGION_PIVOT_SQL},
-    s.sponsor_name,
-    s.sponsor_class,
-    s.num_subjects,
-    s.enrollment_type,
-    s.study_type,
-    s.phase_group,
-    s.primary_purpose,
-    s.allocation,
-    s.intervention_model,
-    s.masking,
-    coalesce(po.num_primary_outcomes, 0)::INTEGER AS num_primary_outcomes,
-    po.primary_outcome_max_days,
-    s.start_date,
-    s.start_date_type,
-    s.completion_date_type,
-    s.start_year
-FROM filtered_studies s
-LEFT JOIN loc USING (nct_id)
-LEFT JOIN loc_top lt USING (nct_id)
-LEFT JOIN primary_chapter pc USING (nct_id)
-LEFT JOIN chapter_multi ch USING (nct_id)
-LEFT JOIN _phase3_primary_outcomes po USING (nct_id)
-{coded_filter}ORDER BY s.nct_id
+    nct_id,
+    overall_status,
+    duration_days,
+    icd10_chapter,
+    num_icd10_chapters,
+    num_locations,
+    num_countries,
+    has_no_locations,
+    is_multicountry,
+    subjects_per_location,
+    locations_per_country,
+    us_location_share,
+    top_country_share,
+    {", ".join(REGION_COLUMNS)},
+    sponsor_name,
+    sponsor_class,
+    num_subjects,
+    enrollment_type,
+    study_type,
+    phase_group,
+    primary_purpose,
+    allocation,
+    intervention_model,
+    masking,
+    num_primary_outcomes,
+    primary_outcome_max_days,
+    total_outcomes,
+    total_criteria,
+    num_interventions,
+    has_dmc,
+    requires_biomarker_or_biopsy,
+    round(
+        (
+            percent_rank() OVER (ORDER BY total_outcomes)
+            + percent_rank() OVER (ORDER BY total_criteria)
+            + percent_rank() OVER (ORDER BY num_interventions)
+            + percent_rank() OVER (ORDER BY num_countries)
+            + percent_rank() OVER (ORDER BY has_dmc)
+            + percent_rank() OVER (ORDER BY requires_biomarker_or_biopsy)
+        ) / 6.0,
+        4
+    ) AS protocol_complexity_index,
+    start_date,
+    start_date_type,
+    completion_date_type,
+    start_year
+FROM base
+ORDER BY nct_id
 """
 
 
@@ -485,6 +580,44 @@ def _populate_primary_outcomes(
         )
 
 
+def parse_eligibility(text: str | None) -> tuple[int, int]:
+    """Return ``(total_criteria, requires_biomarker_or_biopsy)`` from ClinicalTrials.gov eligibility text."""
+    if not text or not text.strip():
+        return 0, 0
+    lines = [ln.strip() for ln in text.splitlines() if ln.strip()]
+    content = [ln for ln in lines if not _CRITERIA_HEADER_RE.match(ln)]
+    bulleted = [ln for ln in content if _CRITERIA_BULLET_RE.match(ln)]
+    total_criteria = len(bulleted) if bulleted else sum(1 for ln in content if len(ln) >= 2)
+    biomarker = 1 if _BIOMARKER_RE.search(text) else 0
+    return total_criteria, biomarker
+
+
+def _populate_eligibility(
+    con: duckdb.DuckDBPyConnection, phase_list: list[str], status_list: list[str] | None = None
+) -> None:
+    con.execute(
+        "CREATE OR REPLACE TEMP TABLE _phase3_eligibility ("
+        "nct_id VARCHAR, total_criteria INTEGER, requires_biomarker_or_biopsy INTEGER)"
+    )
+    status_clause = "AND list_contains(?::VARCHAR[], s.overall_status)" if status_list else ""
+    params: list = [phase_list]
+    if status_list:
+        params.append(status_list)
+    rows = con.execute(
+        f"""
+        SELECT t.nct_id, t.eligibility_criteria
+        FROM study_text t
+        JOIN studies s USING (nct_id)
+        WHERE list_contains(?::VARCHAR[], s.phase_group)
+          {status_clause}
+        """,
+        params,
+    ).fetchall()
+    parsed = [(nct_id, *parse_eligibility(elig)) for nct_id, elig in rows]
+    if parsed:
+        con.executemany("INSERT INTO _phase3_eligibility VALUES (?, ?, ?)", parsed)
+
+
 def normalize_phases(phases) -> list[str]:
     """Normalize a phase string ('PHASE3,PHASE2/3') or iterable to uppercase phase_group values."""
     if isinstance(phases, str):
@@ -515,6 +648,7 @@ def build_dataset_table(
     phase_list = normalize_phases(phases)
     status_list = normalize_statuses(statuses)
     _populate_primary_outcomes(con, phase_list, status_list or None)
+    _populate_eligibility(con, phase_list, status_list or None)
     sql = _dataset_sql(
         coded_only=coded_only,
         actual_dates_only=actual_dates_only,

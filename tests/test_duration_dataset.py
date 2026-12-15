@@ -32,7 +32,8 @@ def _seed_db(con: duckdb.DuckDBPyConnection) -> None:
             primary_purpose VARCHAR,
             allocation VARCHAR,
             intervention_model VARCHAR,
-            masking VARCHAR
+            masking VARCHAR,
+            has_dmc BOOLEAN
         )
         """
     )
@@ -40,25 +41,29 @@ def _seed_db(con: duckdb.DuckDBPyConnection) -> None:
         """
         INSERT INTO studies VALUES
         ('NCT1', 'COMPLETED', 'PHASE3', '2020-01-01', 'ACTUAL', '2021-01-01', 'ACTUAL', 366,
-         'Acme Pharma', 'INDUSTRY', 500, 'ACTUAL', 'INTERVENTIONAL', 'TREATMENT', 'RANDOMIZED', 'PARALLEL', 'DOUBLE'),
+         'Acme Pharma', 'INDUSTRY', 500, 'ACTUAL', 'INTERVENTIONAL', 'TREATMENT', 'RANDOMIZED', 'PARALLEL',
+         'DOUBLE', TRUE),
         ('NCT2', 'COMPLETED', 'PHASE3', '2019-06-01', 'ACTUAL', '2021-06-01', 'ACTUAL', 731,
          'State Univ', 'OTHER', 200, 'ACTUAL', 'INTERVENTIONAL', 'PREVENTION',
-         'NON_RANDOMIZED', 'SINGLE_GROUP', 'NONE'),
+         'NON_RANDOMIZED', 'SINGLE_GROUP', 'NONE', FALSE),
         ('NCT3', 'COMPLETED', 'PHASE3', '2018-01-01', NULL, '2019-01-01', NULL, 365,
-         'NIH', 'NIH', 120, 'ACTUAL', 'OBSERVATIONAL', NULL, NULL, NULL, NULL),
+         'NIH', 'NIH', 120, 'ACTUAL', 'OBSERVATIONAL', NULL, NULL, NULL, NULL, NULL),
         ('NCT4', 'COMPLETED', 'PHASE2/PHASE3', '2020-01-01', 'ACTUAL', '2022-01-01', 'ACTUAL', 731,
-         'BioCo', 'INDUSTRY', 300, 'ACTUAL', 'INTERVENTIONAL', 'TREATMENT', 'RANDOMIZED', 'PARALLEL', 'DOUBLE'),
+         'BioCo', 'INDUSTRY', 300, 'ACTUAL', 'INTERVENTIONAL', 'TREATMENT', 'RANDOMIZED', 'PARALLEL', 'DOUBLE', TRUE),
         ('NCT5', 'RECRUITING', 'PHASE3', '2022-01-01', 'ACTUAL', '2025-01-01', 'ESTIMATED', 1096,
          'Acme Pharma', 'INDUSTRY', 400, 'ESTIMATED', 'INTERVENTIONAL', 'TREATMENT',
-         'RANDOMIZED', 'PARALLEL', 'DOUBLE'),
+         'RANDOMIZED', 'PARALLEL', 'DOUBLE', FALSE),
         ('NCT6', 'COMPLETED', 'PHASE2', '2020-01-01', 'ACTUAL', '2021-01-01', 'ACTUAL', 366,
-         'Acme Pharma', 'INDUSTRY', 100, 'ACTUAL', 'INTERVENTIONAL', 'TREATMENT', 'RANDOMIZED', 'PARALLEL', 'NONE'),
+         'Acme Pharma', 'INDUSTRY', 100, 'ACTUAL', 'INTERVENTIONAL', 'TREATMENT', 'RANDOMIZED', 'PARALLEL',
+         'NONE', FALSE),
         ('NCT7', 'COMPLETED', 'PHASE3', '2020-01-01', 'ACTUAL', '2020-01-01', 'ACTUAL', 0,
-         'Acme Pharma', 'INDUSTRY', 50, 'ACTUAL', 'INTERVENTIONAL', 'TREATMENT', 'RANDOMIZED', 'PARALLEL', 'NONE'),
+         'Acme Pharma', 'INDUSTRY', 50, 'ACTUAL', 'INTERVENTIONAL', 'TREATMENT', 'RANDOMIZED', 'PARALLEL',
+         'NONE', FALSE),
         ('NCT8', 'COMPLETED', 'PHASE3', '2020-01-01', 'ACTUAL', '2021-01-01', 'ESTIMATED', 366,
-         'Est Sponsor', 'INDUSTRY', 250, 'ACTUAL', 'INTERVENTIONAL', 'TREATMENT', 'RANDOMIZED', 'PARALLEL', 'DOUBLE'),
+         'Est Sponsor', 'INDUSTRY', 250, 'ACTUAL', 'INTERVENTIONAL', 'TREATMENT', 'RANDOMIZED', 'PARALLEL',
+         'DOUBLE', FALSE),
         ('NCT9', 'COMPLETED', 'PHASE3', '2020-01-01', 'ACTUAL', NULL, NULL, NULL,
-         'No End', 'OTHER', 80, 'ACTUAL', 'INTERVENTIONAL', 'TREATMENT', 'RANDOMIZED', 'PARALLEL', 'NONE')
+         'No End', 'OTHER', 80, 'ACTUAL', 'INTERVENTIONAL', 'TREATMENT', 'RANDOMIZED', 'PARALLEL', 'NONE', NULL)
         """
     )
     con.execute("CREATE TABLE study_locations (nct_id VARCHAR, country VARCHAR)")
@@ -115,6 +120,33 @@ def _seed_db(con: duckdb.DuckDBPyConnection) -> None:
         ('NCT3', 'primary', 'At hospital discharge')
         """
     )
+    con.execute("CREATE TABLE study_interventions (nct_id VARCHAR, intervention_type VARCHAR, name VARCHAR)")
+    con.execute(
+        """
+        INSERT INTO study_interventions VALUES
+        ('NCT1', 'DRUG', 'Drug A'),
+        ('NCT1', 'BIOLOGICAL', 'Drug B'),
+        ('NCT1', 'DRUG', 'Placebo'),
+        ('NCT2', 'DRUG', 'Drug C')
+        """
+    )
+    con.execute("CREATE TABLE study_text (nct_id VARCHAR, eligibility_criteria VARCHAR)")
+    nct1_elig = (
+        "Inclusion Criteria:\n"
+        "* Age >= 18\n"
+        "* Histologically confirmed NSCLC with EGFR mutation\n"
+        "Exclusion Criteria:\n"
+        "* Active CNS metastases\n"
+        "* Prior therapy"
+    )
+    con.executemany(
+        "INSERT INTO study_text VALUES (?, ?)",
+        [
+            ("NCT1", nct1_elig),
+            ("NCT2", "Inclusion Criteria:\n1. Adult patients\n2. Informed consent"),
+            ("NCT3", None),
+        ],
+    )
 
 
 def test_filtering_and_feature_extraction():
@@ -141,6 +173,9 @@ def test_filtering_and_feature_extraction():
     assert nct1["sponsor_name"] == "Acme Pharma" and nct1["sponsor_class"] == "INDUSTRY"
     assert nct1["num_subjects"] == 500 and nct1["study_type"] == "INTERVENTIONAL"
     assert nct1["num_primary_outcomes"] == 2 and nct1["primary_outcome_max_days"] == 730.5
+    assert nct1["total_outcomes"] == 3 and nct1["total_criteria"] == 4 and nct1["num_interventions"] == 3
+    assert nct1["has_dmc"] == 1 and nct1["requires_biomarker_or_biopsy"] == 1
+    assert nct1["protocol_complexity_index"] == 1.0
     assert nct1["start_date"] == date(2020, 1, 1) and nct1["start_year"] == 2020
     assert nct1["start_date_type"] == "ACTUAL" and nct1["completion_date_type"] == "ACTUAL"
     assert "completion_date" not in nct1
@@ -153,6 +188,9 @@ def test_filtering_and_feature_extraction():
     assert nct2["us_location_share"] == 0.0 and nct2["top_country_share"] == 1.0
     assert nct2["has_eu_uk"] == 1 and nct2["has_us"] == 0
     assert nct2["num_primary_outcomes"] == 2 and nct2["primary_outcome_max_days"] == 182.6
+    assert nct2["total_outcomes"] == 2 and nct2["total_criteria"] == 2 and nct2["num_interventions"] == 1
+    assert nct2["has_dmc"] == 0 and nct2["requires_biomarker_or_biopsy"] == 0
+    assert 0.0 < nct2["protocol_complexity_index"] < nct1["protocol_complexity_index"]
 
     # Uncoded study with zero locations and legacy NULL date types is retained
     assert nct3["icd10_chapter"] is None
@@ -163,6 +201,9 @@ def test_filtering_and_feature_extraction():
     assert nct3["us_location_share"] is None and nct3["top_country_share"] is None
     assert all(nct3[col] == 0 for col in duration_dataset.REGION_COLUMNS)
     assert nct3["num_primary_outcomes"] == 1 and nct3["primary_outcome_max_days"] is None
+    assert nct3["total_outcomes"] == 1 and nct3["total_criteria"] == 0 and nct3["num_interventions"] == 0
+    assert nct3["has_dmc"] == 0 and nct3["requires_biomarker_or_biopsy"] == 0
+    assert 0.0 <= nct3["protocol_complexity_index"] < nct2["protocol_complexity_index"]
     assert nct3["study_type"] == "OBSERVATIONAL"
 
     # Non-completed trial is retained with its overall_status and date types
@@ -290,7 +331,7 @@ def test_cli_handles_snapshot_without_condition_codes(tmp_path):
     con = duckdb.connect()
     _seed_db(con)
     tables = {}
-    for table in ("studies", "study_locations", "study_outcomes"):
+    for table in ("studies", "study_interventions", "study_locations", "study_outcomes", "study_text"):
         p = tmp_path / f"{table}.parquet"
         con.execute(f"COPY {table} TO '{p}' (FORMAT parquet)")
         key = f"curated/r0/{table}/data.parquet"
@@ -401,3 +442,17 @@ def test_region_flags_cover_all_regions():
     assert nct7["num_locations"] == 1 and nct7["num_countries"] == 0
     assert nct7["has_no_locations"] == 0 and nct7["locations_per_country"] is None
     assert nct7["top_country_share"] is None and nct7["has_other_region"] == 0
+
+
+def test_parse_eligibility():
+    assert duration_dataset.parse_eligibility(None) == (0, 0)
+    assert duration_dataset.parse_eligibility("   ") == (0, 0)
+    text = (
+        "Inclusion Criteria:\n"
+        "- Age >= 18\n"
+        "- PD-L1 positive by central lab\n"
+        "Key Exclusion Criteria:\n"
+        "- Uncontrolled hypertension\n"
+    )
+    assert duration_dataset.parse_eligibility(text) == (3, 1)
+    assert duration_dataset.parse_eligibility("Adults aged 18-75\nNo prior surgery") == (2, 0)
