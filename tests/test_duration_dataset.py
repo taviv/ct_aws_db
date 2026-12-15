@@ -130,10 +130,8 @@ def test_filtering_and_feature_extraction():
     assert nct1["overall_status"] == "COMPLETED"
     assert nct1["duration_days"] == 366
     assert nct1["icd10_chapter"] == 2
-    assert nct1["icd10_chapter_title"] == duration_dataset.CHAPTER_TITLES[2]
-    assert nct1["icd10_chapters"] == "2;9"
     assert nct1["num_icd10_chapters"] == 2
-    assert nct1["icd10_ch_02"] == 1 and nct1["icd10_ch_09"] == 1 and nct1["icd10_ch_01"] == 0
+    assert "icd10_ch_01" not in nct1 and "icd10_chapter_title" not in nct1 and "icd10_chapters" not in nct1
     assert nct1["num_locations"] == 3 and nct1["num_countries"] == 2
     assert nct1["has_no_locations"] == 0 and nct1["is_multicountry"] == 1
     assert nct1["subjects_per_location"] == 166.6667
@@ -148,7 +146,7 @@ def test_filtering_and_feature_extraction():
     assert "completion_date" not in nct1
 
     assert nct2["icd10_chapter"] == 4
-    assert nct2["icd10_chapters"] == "4;10"
+    assert nct2["num_icd10_chapters"] == 2
     assert nct2["num_locations"] == 1 and nct2["num_countries"] == 1
     assert nct2["has_no_locations"] == 0 and nct2["is_multicountry"] == 0
     assert nct2["subjects_per_location"] == 200.0 and nct2["locations_per_country"] == 1.0
@@ -158,8 +156,6 @@ def test_filtering_and_feature_extraction():
 
     # Uncoded study with zero locations and legacy NULL date types is retained
     assert nct3["icd10_chapter"] is None
-    assert nct3["icd10_chapter_title"] is None
-    assert nct3["icd10_chapters"] == ""
     assert nct3["num_icd10_chapters"] == 0
     assert nct3["num_locations"] == 0 and nct3["num_countries"] == 0
     assert nct3["has_no_locations"] == 1 and nct3["is_multicountry"] == 0
@@ -168,7 +164,6 @@ def test_filtering_and_feature_extraction():
     assert all(nct3[col] == 0 for col in duration_dataset.REGION_COLUMNS)
     assert nct3["num_primary_outcomes"] == 1 and nct3["primary_outcome_max_days"] is None
     assert nct3["study_type"] == "OBSERVATIONAL"
-    assert all(nct3[f"icd10_ch_{i:02d}"] == 0 for i in range(1, 23))
 
     # Non-completed trial is retained with its overall_status and date types
     assert nct5["overall_status"] == "RECRUITING"

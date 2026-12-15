@@ -2,10 +2,10 @@
 Extract a one-row-per-study ML dataset of Phase 3 clinical trials for predicting
 trial duration in days (``duration_days``).
 
-Features include study status (``overall_status``), ICD-10-CM chapter (primary chapter,
-title, full chapter list, and 22 binary multi-hot indicators ``icd10_ch_01``..``icd10_ch_22``),
-number of locations/countries, lead sponsor (name and class), number of subjects (enrollment),
-study type and design attributes, primary outcome time frames, and study dates/date types.
+Features include study status (``overall_status``), primary ICD-10-CM chapter
+(``icd10_chapter`` and ``num_icd10_chapters``), location/country counts, ratios, and region flags,
+lead sponsor (name and class), number of subjects (enrollment), study type and design attributes,
+primary outcome time frames, and study dates/date types.
 Uses only DuckDB and the Python standard library.
 """
 
@@ -108,14 +108,6 @@ AUDIT_COLUMNS = [
     "url",
 ]
 CHAPTER_TITLES = {i: title for i, title in enumerate(_ICD10_CHAPTERS, start=1)}
-_CHAPTER_LIST_SQL = "[" + ", ".join("'" + t.replace("'", "''") + "'" for t in _ICD10_CHAPTERS) + "]"
-_CHAPTER_PIVOT_SQL = ",\n    ".join(
-    f"coalesce(ch.icd10_ch_{i:02d}, 0)::INTEGER AS icd10_ch_{i:02d}" for i in range(1, len(_ICD10_CHAPTERS) + 1)
-)
-_CHAPTER_AGG_SQL = ",\n        ".join(
-    f"max(CASE WHEN icd10_chapter = {i} THEN 1 ELSE 0 END) AS icd10_ch_{i:02d}"
-    for i in range(1, len(_ICD10_CHAPTERS) + 1)
-)
 
 REGION_COUNTRIES: dict[str, tuple[str, ...]] = {
     "has_us": ("United States", "United States of America", "Puerto Rico"),
@@ -224,8 +216,6 @@ COLUMNS = [
     "overall_status",
     "duration_days",
     "icd10_chapter",
-    "icd10_chapter_title",
-    "icd10_chapters",
     "num_icd10_chapters",
     "num_locations",
     "num_countries",
@@ -252,7 +242,6 @@ COLUMNS = [
     "start_date_type",
     "completion_date_type",
     "start_year",
-    *(f"icd10_ch_{i:02d}" for i in range(1, len(_ICD10_CHAPTERS) + 1)),
 ]
 
 
@@ -339,9 +328,7 @@ primary_chapter AS (
 chapter_multi AS (
     SELECT
         nct_id,
-        array_to_string(list_sort(list_distinct(list(icd10_chapter))), ';') AS icd10_chapters,
-        count(DISTINCT icd10_chapter)::INTEGER AS num_icd10_chapters,
-        {_CHAPTER_AGG_SQL}
+        count(DISTINCT icd10_chapter)::INTEGER AS num_icd10_chapters
     FROM icd_rows
     GROUP BY nct_id
 )
@@ -350,8 +337,6 @@ SELECT
     s.overall_status,
     s.duration_days,
     pc.icd10_chapter,
-    CASE WHEN pc.icd10_chapter IS NOT NULL THEN {_CHAPTER_LIST_SQL}[pc.icd10_chapter] END AS icd10_chapter_title,
-    coalesce(ch.icd10_chapters, '') AS icd10_chapters,
     coalesce(ch.num_icd10_chapters, 0)::INTEGER AS num_icd10_chapters,
     coalesce(loc.num_locations, 0)::INTEGER AS num_locations,
     coalesce(loc.num_countries, 0)::INTEGER AS num_countries,
@@ -389,8 +374,7 @@ SELECT
     s.start_date,
     s.start_date_type,
     s.completion_date_type,
-    s.start_year,
-    {_CHAPTER_PIVOT_SQL}
+    s.start_year
 FROM filtered_studies s
 LEFT JOIN loc USING (nct_id)
 LEFT JOIN loc_top lt USING (nct_id)
@@ -627,14 +611,14 @@ def summarize_dataset(
     zero_locations = con.execute(f"SELECT count(*) FROM {table_name} WHERE num_locations = 0").fetchone()[0]
 
     chapters = [
-        {"chapter": int(ch), "title": title, "studies": int(cnt)}
-        for ch, title, cnt in con.execute(
+        {"chapter": int(ch), "title": CHAPTER_TITLES[int(ch)], "studies": int(cnt)}
+        for ch, cnt in con.execute(
             f"""
-            SELECT icd10_chapter, icd10_chapter_title, count(*)
+            SELECT icd10_chapter, count(*)
             FROM {table_name}
             WHERE icd10_chapter IS NOT NULL
-            GROUP BY 1, 2
-            ORDER BY 3 DESC, 1
+            GROUP BY 1
+            ORDER BY 2 DESC, 1
             """
         ).fetchall()
     ]
