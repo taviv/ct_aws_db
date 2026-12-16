@@ -257,6 +257,11 @@ COLUMNS = [
     "masking",
     "num_primary_outcomes",
     "primary_outcome_max_days",
+    "num_secondary_outcomes",
+    "has_secondary_outcomes",
+    "secondary_outcome_max_days",
+    "secondary_excess_days",
+    "all_outcome_max_days",
     "total_outcomes",
     "total_criteria",
     "num_interventions",
@@ -408,6 +413,20 @@ base AS (
         s.masking,
         coalesce(po.num_primary_outcomes, 0)::INTEGER AS num_primary_outcomes,
         po.primary_outcome_max_days,
+        coalesce(po.num_secondary_outcomes, 0)::INTEGER AS num_secondary_outcomes,
+        CASE WHEN coalesce(po.num_secondary_outcomes, 0) > 0 THEN 1 ELSE 0 END::INTEGER AS has_secondary_outcomes,
+        po.secondary_outcome_max_days,
+        CASE
+            WHEN po.primary_outcome_max_days IS NOT NULL AND po.secondary_outcome_max_days IS NOT NULL
+            THEN round(greatest(0.0, po.secondary_outcome_max_days - po.primary_outcome_max_days), 1)
+            WHEN coalesce(po.num_secondary_outcomes, 0) = 0 AND po.primary_outcome_max_days IS NOT NULL
+            THEN 0.0
+        END AS secondary_excess_days,
+        CASE
+            WHEN po.primary_outcome_max_days IS NOT NULL AND po.secondary_outcome_max_days IS NOT NULL
+            THEN greatest(po.primary_outcome_max_days, po.secondary_outcome_max_days)
+            ELSE coalesce(po.primary_outcome_max_days, po.secondary_outcome_max_days)
+        END AS all_outcome_max_days,
         coalesce(ao.total_outcomes, 0)::INTEGER AS total_outcomes,
         coalesce(el.total_criteria, 0)::INTEGER AS total_criteria,
         coalesce(iv.num_interventions, 0)::INTEGER AS num_interventions,
@@ -424,7 +443,7 @@ base AS (
     LEFT JOIN chapter_multi ch USING (nct_id)
     LEFT JOIN all_outcomes ao USING (nct_id)
     LEFT JOIN interventions iv USING (nct_id)
-    LEFT JOIN _phase3_primary_outcomes po USING (nct_id)
+    LEFT JOIN _phase3_outcomes po USING (nct_id)
     LEFT JOIN _phase3_eligibility el USING (nct_id)
     {coded_filter}
 )
@@ -455,6 +474,11 @@ SELECT
     masking,
     num_primary_outcomes,
     primary_outcome_max_days,
+    num_secondary_outcomes,
+    has_secondary_outcomes,
+    secondary_outcome_max_days,
+    secondary_excess_days,
+    all_outcome_max_days,
     total_outcomes,
     total_criteria,
     num_interventions,
@@ -542,12 +566,13 @@ def frame_days(text: str | None) -> float | None:
     return round(best, 1) if best is not None else None
 
 
-def _populate_primary_outcomes(
+def _populate_outcomes(
     con: duckdb.DuckDBPyConnection, phase_list: list[str], status_list: list[str] | None = None
 ) -> None:
     con.execute(
-        "CREATE OR REPLACE TEMP TABLE _phase3_primary_outcomes ("
-        "nct_id VARCHAR, num_primary_outcomes INTEGER, primary_outcome_max_days DOUBLE)"
+        "CREATE OR REPLACE TEMP TABLE _phase3_outcomes ("
+        "nct_id VARCHAR, num_primary_outcomes INTEGER, primary_outcome_max_days DOUBLE, "
+        "num_secondary_outcomes INTEGER, secondary_outcome_max_days DOUBLE)"
     )
     status_clause = "AND list_contains(?::VARCHAR[], s.overall_status)" if status_list else ""
     params: list = [phase_list]
@@ -555,28 +580,41 @@ def _populate_primary_outcomes(
         params.append(status_list)
     rows = con.execute(
         f"""
-        SELECT o.nct_id, o.time_frame
+        SELECT o.nct_id, lower(o.outcome_type) AS otype, o.time_frame
         FROM study_outcomes o
         JOIN studies s USING (nct_id)
-        WHERE lower(o.outcome_type) = 'primary'
+        WHERE lower(o.outcome_type) IN ('primary', 'secondary')
           AND list_contains(?::VARCHAR[], s.phase_group)
           {status_clause}
         """,
         params,
     ).fetchall()
-    counts: dict[str, int] = {}
-    longest: dict[str, float] = {}
-    for nct_id, tf in rows:
-        counts[nct_id] = counts.get(nct_id, 0) + 1
+    p_counts: dict[str, int] = {}
+    p_longest: dict[str, float] = {}
+    s_counts: dict[str, int] = {}
+    s_longest: dict[str, float] = {}
+    for nct_id, otype, tf in rows:
         d = frame_days(tf)
-        if d is not None:
-            prev = longest.get(nct_id)
-            if prev is None or d > prev:
-                longest[nct_id] = d
-    if counts:
+        if otype == "primary":
+            p_counts[nct_id] = p_counts.get(nct_id, 0) + 1
+            if d is not None:
+                prev = p_longest.get(nct_id)
+                if prev is None or d > prev:
+                    p_longest[nct_id] = d
+        else:
+            s_counts[nct_id] = s_counts.get(nct_id, 0) + 1
+            if d is not None:
+                prev = s_longest.get(nct_id)
+                if prev is None or d > prev:
+                    s_longest[nct_id] = d
+    nct_ids = set(p_counts) | set(s_counts)
+    if nct_ids:
         con.executemany(
-            "INSERT INTO _phase3_primary_outcomes VALUES (?, ?, ?)",
-            [(nct_id, cnt, longest.get(nct_id)) for nct_id, cnt in counts.items()],
+            "INSERT INTO _phase3_outcomes VALUES (?, ?, ?, ?, ?)",
+            [
+                (nct_id, p_counts.get(nct_id, 0), p_longest.get(nct_id), s_counts.get(nct_id, 0), s_longest.get(nct_id))
+                for nct_id in nct_ids
+            ],
         )
 
 
@@ -647,7 +685,7 @@ def build_dataset_table(
     """Create a temp table ``table_name`` with the extracted dataset and return its row count."""
     phase_list = normalize_phases(phases)
     status_list = normalize_statuses(statuses)
-    _populate_primary_outcomes(con, phase_list, status_list or None)
+    _populate_outcomes(con, phase_list, status_list or None)
     _populate_eligibility(con, phase_list, status_list or None)
     sql = _dataset_sql(
         coded_only=coded_only,
@@ -738,6 +776,9 @@ def summarize_dataset(
         "intervention_model",
         "masking",
         "primary_outcome_max_days",
+        "secondary_outcome_max_days",
+        "secondary_excess_days",
+        "all_outcome_max_days",
     ]
     missing_expr = ", ".join(f"count(*) FILTER (WHERE {c} IS NULL)" for c in missing_cols)
     missing_vals = con.execute(f"SELECT {missing_expr} FROM {table_name}").fetchone()
