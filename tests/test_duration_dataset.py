@@ -173,6 +173,10 @@ def test_filtering_and_feature_extraction():
     assert nct1["sponsor_name"] == "Acme Pharma" and nct1["sponsor_class"] == "INDUSTRY"
     assert nct1["num_subjects"] == 500 and nct1["study_type"] == "INTERVENTIONAL"
     assert nct1["num_primary_outcomes"] == 2 and nct1["primary_outcome_max_days"] == 730.5
+    assert nct1["num_secondary_outcomes"] == 1 and nct1["has_secondary_outcomes"] == 1
+    assert nct1["secondary_outcome_max_days"] == 1826.2
+    assert nct1["secondary_excess_days"] == 1095.7
+    assert nct1["all_outcome_max_days"] == 1826.2
     assert nct1["total_outcomes"] == 3 and nct1["total_criteria"] == 4 and nct1["num_interventions"] == 3
     assert nct1["has_dmc"] == 1 and nct1["requires_biomarker_or_biopsy"] == 1
     assert nct1["protocol_complexity_index"] == 1.0
@@ -188,6 +192,10 @@ def test_filtering_and_feature_extraction():
     assert nct2["us_location_share"] == 0.0 and nct2["top_country_share"] == 1.0
     assert nct2["has_eu_uk"] == 1 and nct2["has_us"] == 0
     assert nct2["num_primary_outcomes"] == 2 and nct2["primary_outcome_max_days"] == 182.6
+    assert nct2["num_secondary_outcomes"] == 0 and nct2["has_secondary_outcomes"] == 0
+    assert nct2["secondary_outcome_max_days"] is None
+    assert nct2["secondary_excess_days"] == 0.0
+    assert nct2["all_outcome_max_days"] == 182.6
     assert nct2["total_outcomes"] == 2 and nct2["total_criteria"] == 2 and nct2["num_interventions"] == 1
     assert nct2["has_dmc"] == 0 and nct2["requires_biomarker_or_biopsy"] == 0
     assert 0.0 < nct2["protocol_complexity_index"] < nct1["protocol_complexity_index"]
@@ -201,6 +209,10 @@ def test_filtering_and_feature_extraction():
     assert nct3["us_location_share"] is None and nct3["top_country_share"] is None
     assert all(nct3[col] == 0 for col in duration_dataset.REGION_COLUMNS)
     assert nct3["num_primary_outcomes"] == 1 and nct3["primary_outcome_max_days"] is None
+    assert nct3["num_secondary_outcomes"] == 0 and nct3["has_secondary_outcomes"] == 0
+    assert nct3["secondary_outcome_max_days"] is None
+    assert nct3["secondary_excess_days"] is None
+    assert nct3["all_outcome_max_days"] is None
     assert nct3["total_outcomes"] == 1 and nct3["total_criteria"] == 0 and nct3["num_interventions"] == 0
     assert nct3["has_dmc"] == 0 and nct3["requires_biomarker_or_biopsy"] == 0
     assert 0.0 <= nct3["protocol_complexity_index"] < nct2["protocol_complexity_index"]
@@ -248,6 +260,9 @@ def test_write_dataset_outputs_csv_parquet_and_summary(tmp_path):
     assert summary["missing"]["duration_days"] == 2
     assert summary["missing"]["icd10_chapter"] == 5
     assert summary["missing"]["primary_outcome_max_days"] == 5
+    assert summary["missing"]["secondary_outcome_max_days"] == 6
+    assert summary["missing"]["secondary_excess_days"] == 5
+    assert summary["missing"]["all_outcome_max_days"] == 5
     assert summary["by_overall_status"] == {"COMPLETED": 6, "RECRUITING": 1}
     assert summary["by_region"] == {
         "has_us": 1,
@@ -456,3 +471,40 @@ def test_parse_eligibility():
     )
     assert duration_dataset.parse_eligibility(text) == (3, 1)
     assert duration_dataset.parse_eligibility("Adults aged 18-75\nNo prior surgery") == (2, 0)
+
+
+def test_secondary_outcome_edge_cases():
+    con = duckdb.connect()
+    _seed_db(con)
+    con.execute(
+        """
+        INSERT INTO study_outcomes VALUES
+        -- NCT5: secondary shorter than primary -> excess is 0.0, all_max is primary
+        ('NCT5', 'primary', 'Up to 2 years'),
+        ('NCT5', 'secondary', 'Up to 6 months'),
+        -- NCT7: has secondary outcome but time_frame unparseable -> excess is NULL, all_max is primary
+        ('NCT7', 'primary', 'Up to 12 weeks'),
+        ('NCT7', 'secondary', 'Through end of study'),
+        -- NCT8: primary unparseable, secondary parseable -> excess is NULL, all_max is secondary
+        ('NCT8', 'primary', 'At discharge'),
+        ('NCT8', 'secondary', 'Up to 1 year')
+        """
+    )
+    by_id = {r["nct_id"]: r for r in duration_dataset.fetch_rows(con)}
+    nct5, nct7, nct8 = by_id["NCT5"], by_id["NCT7"], by_id["NCT8"]
+
+    assert nct5["num_secondary_outcomes"] == 1 and nct5["has_secondary_outcomes"] == 1
+    assert nct5["secondary_outcome_max_days"] == 182.6
+    assert nct5["secondary_excess_days"] == 0.0
+    assert nct5["all_outcome_max_days"] == 730.5
+
+    assert nct7["num_secondary_outcomes"] == 1 and nct7["has_secondary_outcomes"] == 1
+    assert nct7["secondary_outcome_max_days"] is None
+    assert nct7["secondary_excess_days"] is None
+    assert nct7["all_outcome_max_days"] == 84.0
+
+    assert nct8["num_secondary_outcomes"] == 1 and nct8["has_secondary_outcomes"] == 1
+    assert nct8["primary_outcome_max_days"] is None
+    assert nct8["secondary_outcome_max_days"] == 365.2
+    assert nct8["secondary_excess_days"] is None
+    assert nct8["all_outcome_max_days"] == 365.2
