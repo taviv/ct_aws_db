@@ -1,7 +1,7 @@
 STACK ?= ct-pipeline
 PY    ?= python3
 
-.PHONY: install test lint fmt validate build deploy dashboards backfill run reference umls-coverage llm-eval llm-code llm-try llm-code-cloud llm-xeval llm-adjudicate llm-status llm-retry condition-stats condition-audit trial-match recruiting-codes coding-accuracy duration-experiments phase3-duration-dataset us-burden verify local serve
+.PHONY: install test lint fmt validate build deploy dashboards backfill run reference umls-coverage llm-eval llm-code llm-try llm-code-cloud llm-xeval llm-adjudicate llm-status llm-retry condition-stats condition-audit trial-match recruiting-codes coding-accuracy duration-experiments phase3-duration-dataset cancer-duration-exploration us-burden verify local serve
 
 install:
 	$(PY) -m pip install -r requirements-dev.txt
@@ -127,6 +127,12 @@ phase3-duration-dataset:
 	@test -x .verify-venv/bin/python || $(VERIFY_PY) -m venv .verify-venv
 	@.verify-venv/bin/python -m pip install -q -r src/requirements.txt boto3
 	.verify-venv/bin/python scripts/extract_phase3_duration_dataset.py --stack $(STACK) $(ARGS)
+
+## Explore completed ICD-10 Chapter 2 cancer treatment trial durations & subcategory homogeneity
+cancer-duration-exploration:
+	@test -x .verify-venv/bin/python || $(VERIFY_PY) -m venv .verify-venv
+	@.verify-venv/bin/python -m pip install -q -r src/requirements.txt boto3
+	.verify-venv/bin/python scripts/cancer_duration_exploration.py --stack $(STACK) $(ARGS)
 
 ## US burden (CDC WONDER deaths, NAMCS/NHAMCS visits, optional GBD CSVs) vs US phase 3 trials per ICD-10
 ## category (writes burden_report/burden.csv, trials.csv, validation.md; read-only, downloads cached in /tmp)
