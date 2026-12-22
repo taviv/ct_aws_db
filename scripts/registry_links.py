@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """
 Pilot: link completed Phase 3 trials to FDA, Health Canada and EU records and write sheets for hand validation:
-links.csv (registry records of the trial), drugs.csv (each tested drug's generic name, company codes and brands)
-and links.html (both).
+links.csv (registry records of the trial), drugs.csv (each tested drug's generic name, company codes and brands),
+papers.csv (the PubMed paper reporting the trial's results) and links.html (all three).
 
   python scripts/registry_links.py                    # seeded random sample of 10 trials started 2016+
   python scripts/registry_links.py --ids NCT03504397,NCT04246047
@@ -29,6 +29,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
+from ct_pipeline import publications as pub  # noqa: E402
 from ct_pipeline import registries as reg  # noqa: E402
 from ct_pipeline.drug_names import INACTIVE, DrugNames, key, read_substances  # noqa: E402
 from ct_pipeline.fetch import API_BASE_URL  # noqa: E402
@@ -38,6 +39,7 @@ HC_PORTAL = "https://recherche-essais-cliniques.canada.ca"
 NOC_API = "https://health-products.canada.ca/api/notice-of-compliance"
 CTIS = "https://euclinicaltrials.eu"
 OPENFDA_LABELS = "https://api.fda.gov/drug/label.json?search=clinical_studies:NCT*&limit=100"
+EUTILS = "https://eutils.ncbi.nlm.nih.gov/entrez/eutils"
 OPENFDA_FILES = "https://download.open.fda.gov/other"
 EMA_REPORTS = "https://www.ema.europa.eu/en/documents/report/medicines-output"
 NDC_FILES = [f"ndc_listing_{i}.zip" for i in (1, 2, 3)]
@@ -55,11 +57,21 @@ TRIAL = ["row", "nct_id", "trial_title", "trial_sponsor", "trial_start", "trial_
 VERDICT = ["your_verdict", "your_notes"]
 LINK_FIELDS = TRIAL + ["source", "method", "record_id", "record_title", "record_detail", "record_date", "check", "url"]
 REGULATORS = {"FDA": "us", "EMA": "eu", "Health Canada": "ca"}
+PAPER_FIELDS = TRIAL + [
+    "pmid", "paper_title", "journal", "published", "conclusion", "check", "other_result_pmids", "other_pmids",
+    "results_on_ctgov", "url", "doi",
+]  # fmt: skip
 DRUG_FIELDS = (
     TRIAL
     + ["name_in_trial", "other_names_in_trial", "generic_name", "unii", "company_codes", "found_by"]
     + [f"{field}_{c}" for c in REGULATORS.values() for field in ("brand", "match", "approved", "record", "url")]
 )
+
+
+PHASE3_FIELDS = (
+    "IdentificationModule", "StatusModule", "SponsorCollaboratorsModule", "ArmsInterventionsModule",
+    "ReferencesModule", "HasResults",
+)  # fmt: skip
 
 
 def cached(cache: Path, name: str, produce) -> bytes:
@@ -81,9 +93,9 @@ def completed_phase3(start_year: int) -> bytes:
     studies, token = [], None
     while True:
         params = {"query.term": query, "pageSize": 1000} | ({"pageToken": token} if token else {})
-        params["fields"] = "IdentificationModule,StatusModule,SponsorCollaboratorsModule,ArmsInterventionsModule"
+        params["fields"] = ",".join(PHASE3_FIELDS)
         page = json.loads(http_get(f"{API_BASE_URL}?{urllib.parse.urlencode(params)}"))
-        studies += [s["protocolSection"] for s in page["studies"]]
+        studies += [s["protocolSection"] | {"hasResults": s.get("hasResults", False)} for s in page["studies"]]
         token = page.get("nextPageToken")
         if not token:
             return json.dumps(studies).encode()
@@ -288,6 +300,57 @@ def drug_rows(ps: dict, data: dict) -> list[dict]:
     return rows
 
 
+def pubmed(tool: str, **params) -> bytes:
+    time.sleep(0.4)  # NCBI allows 3 requests a second without a key
+    return http_get(f"{EUTILS}/{tool}.fcgi?{urllib.parse.urlencode({'db': 'pubmed', **params})}")
+
+
+def paper_row(ps: dict) -> dict:
+    """The main results paper of a trial, or a row saying none was found."""
+    nct_id = ps["identificationModule"]["nctId"]
+    listed = pub.listed_pmids(ps.get("referencesModule", {}))
+    search = json.loads(pubmed("esearch", term=f"{nct_id}[si] OR {nct_id}[tiab]", retmode="json", retmax=100))
+    pmids = list(dict.fromkeys([*search["esearchresult"]["idlist"], *listed]))
+    articles = pub.parse_articles(pubmed("efetch", id=",".join(pmids), retmode="xml")) if pmids else []
+    started = ps["statusModule"].get("startDateStruct", {}).get("date", "")
+    results = pub.results_papers(nct_id, articles, listed, started)
+    row = {"results_on_ctgov": f"https://clinicaltrials.gov/study/{nct_id}?tab=results" if ps["hasResults"] else ""}
+    row["other_pmids"] = ", ".join(a["pmid"] for a in articles if a not in results)
+    if not results:
+        return row | {"check": "no results paper names this trial in PubMed"}
+    a = results[0]
+    where = [
+        text
+        for text, yes in (
+            ("NCT number in the abstract", nct_id in a["cites"]),
+            ("NCT number indexed by PubMed", nct_id in a["indexed"]),
+            ("listed on ClinicalTrials.gov", a["pmid"] in listed),
+        )
+        if yes
+    ]
+    if nct_id not in a["cites"]:
+        where.append("trial not named in the abstract, so check it is the right paper")
+    if pub.is_side_study(a):
+        where.append("a side or pooled analysis; no main results paper found")
+    also = sorted((a["cites"] | a["indexed"]) - {nct_id})
+    if also:
+        where.append(f"also reports {', '.join(also)}")
+    done = ps["statusModule"].get("primaryCompletionDateStruct", {}).get("date", "")
+    if done and a["published"][:7] < done[:7]:
+        where.append("published before the trial's primary completion, so possibly interim results")
+    return row | {
+        "pmid": a["pmid"],
+        "paper_title": a["title"],
+        "journal": a["journal"],
+        "published": a["published"],
+        "conclusion": a["conclusion"],
+        "check": "; ".join(where),
+        "other_result_pmids": ", ".join(x["pmid"] for x in results[1:]),
+        "url": f"https://pubmed.ncbi.nlm.nih.gov/{a['pmid']}/",
+        "doi": a["doi"],
+    }
+
+
 def stratified_sample(trials: dict, data: dict, seed: int, per_stratum: int) -> dict[str, str]:
     rng = random.Random(seed)
     pools = {s: [] for s in STRATA}
@@ -306,7 +369,7 @@ def stratified_sample(trials: dict, data: dict, seed: int, per_stratum: int) -> 
     return picked
 
 
-def write_html(path: Path, links: list[dict], drugs: list[dict]) -> None:
+def write_html(path: Path, links: list[dict], drugs: list[dict], papers: list[dict]) -> None:
     e = lambda v: html.escape(str(v or ""))  # noqa: E731
 
     def anchor(url, text):
@@ -327,7 +390,8 @@ def write_html(path: Path, links: list[dict], drugs: list[dict]) -> None:
         "th{font-weight:600}a{color:#0b5cad}small{color:#4a5866}"
         "</style><h1>Registry links to validate</h1>"
         "<p>Rows starting with D are the drugs tested, one per drug. Rows starting with L are registry records of the "
-        "trial itself.</p><p><b>Own product</b>: same drug, and the brand or company matches the trial. "
+        "trial itself. Rows starting with P are its main "
+        "results paper in PubMed.</p><p><b>Own product</b>: same drug, and the brand or company matches the trial. "
         "<b>Same drug</b>: same active ingredients, possibly another company's product. <b>One component</b>: a "
         "product with only part of the tested combination. None of these shows that the trial supported the "
         "approval.</p>"
@@ -339,6 +403,15 @@ def write_html(path: Path, links: list[dict], drugs: list[dict]) -> None:
             f"<h2>{anchor(f'https://clinicaltrials.gov/study/{nct_id}', nct_id)} {e(t['trial_title'])}</h2>"
             f"<p>{e(t['trial_sponsor'])}. Started {e(t['trial_start'])}, completed {e(t['trial_completed'])}.</p>"
         )
+        paper = next(r for r in papers if r["nct_id"] == nct_id)
+        cells = [paper["row"], "none found", "", e(paper["check"])]
+        if paper.get("pmid"):
+            facts = f"{paper['journal']} {paper['published']}. {paper['paper_title']}"
+            cells[1] = f"{anchor(paper['url'], 'PMID ' + paper['pmid'])}<br><small>{e(facts)}</small>"
+            cells[2] = e(paper["conclusion"])
+        if paper["results_on_ctgov"]:
+            cells[3] += "<br>" + anchor(paper["results_on_ctgov"], "Results on ClinicalTrials.gov")
+        parts.append(table(["Row", "Results paper", "Authors' conclusion", "Automatic check"], [cells]))
         body = []
         for r in tested:
             cells = [
@@ -430,7 +503,9 @@ def main() -> None:
         "names": names,
         "ema_national": national_moieties(names, json.loads(raw["ema_psusa.json"])["data"]),
     }
-    pool = json.loads(cached(cache, f"phase3_{args.start_year}.json", lambda: completed_phase3(args.start_year)))
+    pool = json.loads(
+        cached(cache, f"completed_phase3_{args.start_year}.json", lambda: completed_phase3(args.start_year))
+    )
     trials = {ps["identificationModule"]["nctId"]: ps for ps in pool}
     if args.ids:
         picked = dict.fromkeys(args.ids.split(","), "requested")
@@ -440,7 +515,7 @@ def main() -> None:
     else:
         picked = stratified_sample(trials, data, args.seed, args.per_stratum)
 
-    links, drugs = [], []
+    links, drugs, papers = [], [], []
     for n, stratum in picked.items():
         ps = trials[n]
         trial = {
@@ -453,10 +528,13 @@ def main() -> None:
         }
         links += [{"row": f"L{len(links) + i}"} | trial | r for i, r in enumerate(link_trial(ps, data), 1)]
         drugs += [{"row": f"D{len(drugs) + i}"} | trial | r for i, r in enumerate(drug_rows(ps, data), 1)]
+        papers.append({"row": f"P{len(papers) + 1}"} | trial | paper_row(ps))
+    write_csv(args.out / "papers.csv", PAPER_FIELDS, papers)
     write_csv(args.out / "links.csv", LINK_FIELDS, links)
     write_csv(args.out / "drugs.csv", DRUG_FIELDS, drugs)
-    write_html(args.out / "links.html", links, drugs)
-    print(f"{len(links)} trial links and {len(drugs)} drugs for {len(picked)} trials → {args.out}/links.html")
+    write_html(args.out / "links.html", links, drugs, papers)
+    counts = f"{len(links)} trial links, {len(drugs)} drugs and {sum('pmid' in p for p in papers)} results papers"
+    print(f"{counts} for {len(picked)} trials → {args.out}/links.html")
 
 
 if __name__ == "__main__":
