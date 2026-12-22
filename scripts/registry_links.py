@@ -564,7 +564,7 @@ def write_review(out: Path, rows: list[dict]) -> None:
         "table{border-collapse:collapse;min-width:2200px;width:100%}th{font-weight:600}"
         "th,td{border-bottom:1px solid #d9e0e6;padding:8px;text-align:left;vertical-align:top;overflow-wrap:anywhere}"
         "th:nth-child(1){min-width:32px}th:nth-child(3),th:nth-child(4){min-width:140px}th:nth-child(n+5):nth-child(-n+7){min-width:125px}"
-        "th:nth-child(2),th:nth-child(n+8):nth-child(-n+10){width:12%}th:nth-child(11){width:14%}"
+        "th:nth-child(2),th:nth-child(n+8):nth-child(-n+10){width:12%}th:nth-child(11){width:14%}th:nth-child(12){min-width:200px}"
         "td div+div{margin-top:8px}a{color:#0b5cad}small{display:block;color:#4a5866}span{color:#4a5866}"
         "</style><h1>Phase 3 trials to review</h1><p>One row per trial. When a trial tests several drugs, they are "
         "listed in the same order in every column.</p><p><b>Own product</b>: same drug, and the brand or company "
