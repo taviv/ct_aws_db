@@ -1,15 +1,17 @@
 #!/usr/bin/env python3
 """
-Pilot: link completed Phase 3 trials to FDA, Health Canada and EU records and write sheets for hand validation:
-links.csv (registry records of the trial), drugs.csv (each tested drug's generic name, company codes and brands),
-papers.csv (the PubMed paper reporting the trial's results) and links.html (all three).
+Pilot: link completed Phase 3 trials to FDA, Health Canada and EU records and write sheets for hand validation.
+review.html and review.csv have one row per trial; links.csv (registry records of the trial), drugs.csv (each
+tested drug's names and brands) and papers.csv (the PubMed results paper) hold the details.
 
   python scripts/registry_links.py                    # seeded random sample of 10 trials started 2016+
   python scripts/registry_links.py --ids NCT03504397,NCT04246047
 
-The sample is stratified so that every kind of link gets tested: 2 trials each with a EudraCT number, an EU CT
-number, a Health Canada portal record and an FDA label citation, plus 2 drug trials with none of these. It is not
-an estimate of coverage. Uses public sources only (no AWS); downloads are cached in <out>/cache.
+The sample is drawn from company-sponsored trials registered as Phase 3 only (not Phase 2/3) with at least 300
+participants, to leave out small exploratory studies; approval status plays no part. It is stratified so that
+every kind of link gets tested: 2 trials each with a EudraCT number, an EU CT number, a Health Canada portal
+record and an FDA label citation, plus 2 drug trials with none of these. It is not an estimate of coverage.
+Uses public sources only (no AWS); downloads are cached in <out>/cache.
 """
 
 import argparse
@@ -53,24 +55,42 @@ SOURCES = {
 } | {n: f"{OPENFDA_FILES}/nsde/other-nsde-{i:04}-of-0003.json.zip" for i, n in enumerate(NDC_FILES, 1)}
 SUBSTANCES = f"{OPENFDA_FILES}/substance/other-substance-0001-of-0001.json.zip"
 STRATA = ("EudraCT number", "EU CT number", "Health Canada record", "FDA label citation", "no registry id")
-TRIAL = ["row", "nct_id", "trial_title", "trial_sponsor", "trial_start", "trial_completed", "sampled_for"]
+TRIAL = [
+    "row",
+    "nct_id",
+    "trial_title",
+    "trial_sponsor",
+    "phase",
+    "participants",
+    "trial_start",
+    "trial_completed",
+    "sampled_for",
+]
 VERDICT = ["your_verdict", "your_notes"]
-LINK_FIELDS = TRIAL + ["source", "method", "record_id", "record_title", "record_detail", "record_date", "check", "url"]
+REVIEW_FIELDS = TRIAL + [
+    "drug_in_trial", "generic_name", "company_codes", "approval_us", "approval_eu", "approval_canada",
+    "eu_record", "health_canada_record", "fda_label", "pmid", "paper", "conclusion", "paper_check",
+    "drug_ok", "approvals_ok", "records_ok", "paper_ok", "your_notes",
+]  # fmt: skip
+LINK_FIELDS = (
+    TRIAL + ["source", "method", "record_id", "record_title", "record_detail", "record_date", "check", "url"] + VERDICT
+)
 REGULATORS = {"FDA": "us", "EMA": "eu", "Health Canada": "ca"}
 PAPER_FIELDS = TRIAL + [
     "pmid", "paper_title", "journal", "published", "conclusion", "check", "other_result_pmids", "other_pmids",
-    "results_on_ctgov", "url", "doi",
+    "results_on_ctgov", "url", "doi", *VERDICT,
 ]  # fmt: skip
 DRUG_FIELDS = (
     TRIAL
     + ["name_in_trial", "other_names_in_trial", "generic_name", "unii", "company_codes", "found_by"]
     + [f"{field}_{c}" for c in REGULATORS.values() for field in ("brand", "match", "approved", "record", "url")]
+    + VERDICT
 )
 
 
 PHASE3_FIELDS = (
     "IdentificationModule", "StatusModule", "SponsorCollaboratorsModule", "ArmsInterventionsModule",
-    "ReferencesModule", "HasResults",
+    "DesignModule", "ReferencesModule", "HasResults",
 )  # fmt: skip
 
 
@@ -266,7 +286,7 @@ def drug_rows(ps: dict, data: dict) -> list[dict]:
         others = list(dict.fromkeys(o for x in g["in_trial"] for o in x.get("otherNames") or []))
         spelled = {key(n) for n in [x["name"] for x in g["in_trial"]] + others} | label_brands
         row = {
-            "name_in_trial": "; ".join(x["name"] for x in g["in_trial"]),
+            "name_in_trial": "; ".join(dict.fromkeys(x["name"] for x in g["in_trial"])),
             "other_names_in_trial": "; ".join(others),
             "generic_name": " + ".join(names.by_unii[u]["name"].lower() for u in uniis),
             "unii": " + ".join(uniis),
@@ -363,94 +383,107 @@ def stratified_sample(trials: dict, data: dict, seed: int, per_stratum: int) -> 
                 pools[stratum].append(n)
     picked = {}
     for stratum, pool in pools.items():
-        print(f"{stratum}: {len(pool)} of {len(trials)} completed Phase 3 trials", file=sys.stderr)
+        print(f"{stratum}: {len(pool)} of {len(trials)} eligible trials", file=sys.stderr)
         free = [n for n in pool if n not in picked]
         picked |= dict.fromkeys(rng.sample(free, min(per_stratum, len(free))), stratum)
     return picked
 
 
-def write_html(path: Path, links: list[dict], drugs: list[dict], papers: list[dict]) -> None:
+def review_row(trial: dict, links: list[dict], drugs: list[dict], paper: dict) -> dict:
+    """Everything found for a trial as {column: [(text, url, detail), ...]}, one entry per drug or record."""
+
+    def approval(d, c):
+        facts = " ".join(filter(None, (d.get(f"record_{c}"), d.get(f"approved_{c}"))))
+        brand, match = d.get(f"brand_{c}"), d[f"match_{c}"]
+        return (brand, d.get(f"url_{c}"), f"{match}; {facts}") if brand else (match, d.get(f"url_{c}"), "")
+
+    def records(source):
+        return [
+            (r["record_id"], r.get("url"), "; ".join(filter(None, (r.get("record_date"), r["check"]))))
+            for r in links
+            if r["source"].startswith(source)
+        ]
+
+    found = bool(paper.get("pmid"))
+    citation = f"{paper['journal']} {paper['published']}. {paper['paper_title']}" if found else ""
+    posted = paper["results_on_ctgov"]
+    return trial | {
+        "drug_in_trial": [(d["name_in_trial"], None, d["other_names_in_trial"]) for d in drugs],
+        "generic_name": [(d["generic_name"] or "not identified", None, d["unii"]) for d in drugs],
+        "company_codes": [(d["company_codes"], None, "") for d in drugs if d["company_codes"]],
+        "approval_us": [approval(d, "us") for d in drugs],
+        "approval_eu": [approval(d, "eu") for d in drugs],
+        "approval_canada": [approval(d, "ca") for d in drugs],
+        "eu_record": records("EU"),
+        "health_canada_record": records("Health Canada"),
+        "fda_label": records("FDA"),
+        "pmid": [(paper["pmid"], paper["url"], "")] if found else [],
+        "paper": [(citation or "none found", None, "")]
+        + ([("Results on ClinicalTrials.gov", posted, "")] if posted else []),
+        "conclusion": [(paper["conclusion"], None, "")] if found else [],
+        "paper_check": [(paper["check"], None, "")],
+    }
+
+
+def write_review(out: Path, rows: list[dict]) -> None:
     e = lambda v: html.escape(str(v or ""))  # noqa: E731
 
-    def anchor(url, text):
-        return f"<a href='{e(url)}' target=_blank rel=noopener>{e(text)}</a>" if url else e(text)
+    def cell(items):
+        texts = []
+        for text, url, detail in items:
+            text = f"<a href='{e(url)}' target=_blank rel=noopener>{e(text)}</a>" if url else e(text)
+            texts.append(f"<div>{text}" + (f"<small>{e(detail)}</small>" if detail else "") + "</div>")
+        return "<td>" + ("".join(texts) or "<span>none found</span>")
 
-    def table(head, body):
-        head = "".join(f"<th>{h}" for h in head)
-        rows = "".join("<tr>" + "".join(f"<td>{c}" for c in r) + "</tr>" for r in body)
-        return f"<div class=scroll><table><tr>{head}</tr>{rows}</table></div>"
-
-    parts = [
-        "<!doctype html><html lang=en><meta charset=utf-8><meta name=viewport content='width=device-width'>"
-        "<title>Registry link validation</title><style>"
-        "body{font:14px/1.45 system-ui,sans-serif;margin:24px;color:#1c2733;background:#fff}"
-        "h2{font-size:16px;margin:36px 0 2px}p{margin:2px 0 8px;color:#4a5866;max-width:900px}"
-        ".scroll{overflow-x:auto;margin-bottom:12px}table{border-collapse:collapse;width:100%;min-width:900px}"
-        "th,td{border-bottom:1px solid #d9e0e6;padding:6px 8px;text-align:left;vertical-align:top}"
-        "th{font-weight:600}a{color:#0b5cad}small{color:#4a5866}"
-        "</style><h1>Registry links to validate</h1>"
-        "<p>Rows starting with D are the drugs tested, one per drug. Rows starting with L are registry records of the "
-        "trial itself. Rows starting with P are its main "
-        "results paper in PubMed.</p><p><b>Own product</b>: same drug, and the brand or company matches the trial. "
-        "<b>Same drug</b>: same active ingredients, possibly another company's product. <b>One component</b>: a "
-        "product with only part of the tested combination. None of these shows that the trial supported the "
-        "approval.</p>"
-    ]
-    for nct_id in dict.fromkeys(r["nct_id"] for r in drugs + links):
-        mine, tested = ([r for r in rows if r["nct_id"] == nct_id] for rows in (links, drugs))
-        t = (mine + tested)[0]
-        parts.append(
-            f"<h2>{anchor(f'https://clinicaltrials.gov/study/{nct_id}', nct_id)} {e(t['trial_title'])}</h2>"
-            f"<p>{e(t['trial_sponsor'])}. Started {e(t['trial_start'])}, completed {e(t['trial_completed'])}.</p>"
+    def flat(items):
+        return "\n".join(
+            text + (f" [{detail}]" if detail else "") + (f" {url}" if url else "") for text, url, detail in items
         )
-        paper = next(r for r in papers if r["nct_id"] == nct_id)
-        cells = [paper["row"], "none found", "", e(paper["check"])]
-        if paper.get("pmid"):
-            facts = f"{paper['journal']} {paper['published']}. {paper['paper_title']}"
-            cells[1] = f"{anchor(paper['url'], 'PMID ' + paper['pmid'])}<br><small>{e(facts)}</small>"
-            cells[2] = e(paper["conclusion"])
-        if paper["results_on_ctgov"]:
-            cells[3] += "<br>" + anchor(paper["results_on_ctgov"], "Results on ClinicalTrials.gov")
-        parts.append(table(["Row", "Results paper", "Authors' conclusion", "Automatic check"], [cells]))
-        body = []
-        for r in tested:
-            cells = [
-                r["row"],
-                e(r["name_in_trial"]) + (f"<br><small>{e(r['other_names_in_trial'])}</small>"),
-                f"{e(r['generic_name']) or 'not identified'}<br><small>{e(r['unii'])}</small>",
-                e(r["company_codes"]),
-            ]
-            for c in REGULATORS.values():
-                facts = " ".join(filter(None, (r.get(f"record_{c}"), r.get(f"approved_{c}"))))
-                brand = r.get(f"brand_{c}")
-                cells.append(
-                    f"{anchor(r.get(f'url_{c}'), brand)}<br>{e(r[f'match_{c}'])}<br><small>{e(facts)}</small>"
-                    if brand
-                    else anchor(r.get(f"url_{c}"), r[f"match_{c}"])
-                )
-            body.append(cells)
-        if body:
-            parts.append(table(["Row", "Name in trial", "Generic name", "Company codes", "US", "EU", "Canada"], body))
-        body = [
-            [
-                r["row"],
-                e(r["source"]),
-                r["method"],
-                anchor(r.get("url"), r["record_id"]),
-                "<br>".join(e(r[k]) for k in ("record_title", "record_detail") if r.get(k)),
-                e(r.get("record_date")),
-                e(r["check"]),
-            ]
-            for r in mine
+
+    head = ["Row", "Trial", "Drug tested", "Generic name", "US approval", "EU approval", "Canada approval"]
+    head += ["Trial records (EU, Canada, FDA label)", "Results paper", "Authors' conclusion"]
+    body = []
+    for r in rows:
+        facts = (
+            f"{r['trial_sponsor']}. {r['phase']}, {r['participants']} participants, completed {r['trial_completed']}"
+        )
+        study = (r["nct_id"], f"https://clinicaltrials.gov/study/{r['nct_id']}", f"{r['trial_title']}. {facts}")
+        records = [
+            (f"{where} {text}", url, detail)
+            for where, column in (("EU", "eu_record"), ("Canada", "health_canada_record"), ("FDA label", "fda_label"))
+            for text, url, detail in r[column]
         ]
-        if body:
-            parts.append(table(["Row", "Source", "Method", "Record", "What it says", "Date", "Automatic check"], body))
-    path.write_text("\n".join(parts), encoding="utf-8")
+        paper = [(f"PMID {text}", url, r["paper"][0][0]) for text, url, _ in r["pmid"]] + r["paper"][bool(r["pmid"]) :]
+        cells = [r["drug_in_trial"], r["generic_name"], r["approval_us"], r["approval_eu"], r["approval_canada"]]
+        cells = [[study], *cells, records, paper + [("", None, r["paper_check"][0][0])], r["conclusion"]]
+        body.append(f"<tr><td>{r['row']}" + "".join(map(cell, cells)) + "</tr>")
+    page = (
+        "<!doctype html><html lang=en><meta charset=utf-8><meta name=viewport content='width=device-width'>"
+        "<title>Phase 3 trials to review</title><style>"
+        "body{font:14px/1.45 system-ui,sans-serif;margin:24px;color:#1c2733;background:#fff}"
+        "p{margin:2px 0 12px;color:#4a5866;max-width:900px}.scroll{overflow-x:auto}"
+        "table{border-collapse:collapse;min-width:1900px;width:100%}th{font-weight:600}"
+        "th,td{border-bottom:1px solid #d9e0e6;padding:8px;text-align:left;vertical-align:top;overflow-wrap:anywhere}"
+        "th:nth-child(1){min-width:32px}th:nth-child(4){min-width:120px}th:nth-child(2),th:nth-child(8),th:nth-child(9){width:15%}th:nth-child(10){width:17%}"
+        "td div+div{margin-top:8px}a{color:#0b5cad}small{display:block;color:#4a5866}span{color:#4a5866}"
+        "</style><h1>Phase 3 trials to review</h1><p>One row per trial. When a trial tests several drugs, they are "
+        "listed in the same order in every column.</p><p><b>Own product</b>: same drug, and the brand or company "
+        "matches the trial. <b>Same drug</b>: same active ingredients, possibly another company's product. "
+        "<b>One component</b>: a product with only part of the tested combination, not an approval of it. None of "
+        "these shows that the trial supported the approval.</p><div class=scroll><table><tr>"
+        + "".join(f"<th>{h}" for h in head)
+        + "</tr>"
+        + "\n".join(body)
+        + "</table></div>"
+    )
+    (out / "review.html").write_text(page, encoding="utf-8")
+    sheet = [{k: flat(v) if isinstance(v, list) else v for k, v in r.items()} for r in rows]
+    write_csv(out / "review.csv", REVIEW_FIELDS, sheet)
 
 
 def write_csv(path: Path, fields: list[str], rows: list[dict]) -> None:
     with open(path, "w", newline="", encoding="utf-8-sig") as f:
-        w = csv.DictWriter(f, fields + VERDICT)
+        w = csv.DictWriter(f, fields)
         w.writeheader()
         w.writerows(rows)
 
@@ -474,6 +507,7 @@ def main() -> None:
     ap.add_argument("--seed", type=int, default=1)
     ap.add_argument("--per-stratum", type=int, default=2)
     ap.add_argument("--start-year", type=int, default=2016)
+    ap.add_argument("--min-participants", type=int, default=300)
     ap.add_argument("--out", type=Path, default=Path("registry_links"))
     args = ap.parse_args()
     cache = args.out / "cache"
@@ -513,28 +547,34 @@ def main() -> None:
         if unknown:
             sys.exit(f"Not completed Phase 3 trials started in {args.start_year} or later: {', '.join(unknown)}")
     else:
-        picked = stratified_sample(trials, data, args.seed, args.per_stratum)
+        large = {n: ps for n, ps in trials.items() if reg.is_large_company_phase3(ps, args.min_participants)}
+        print(f"{len(large)} of {len(trials)} trials are large, company-sponsored and Phase 3 only", file=sys.stderr)
+        picked = stratified_sample(large, data, args.seed, args.per_stratum)
 
-    links, drugs, papers = [], [], []
+    links, drugs, papers, review = [], [], [], []
     for n, stratum in picked.items():
         ps = trials[n]
         trial = {
             "nct_id": n,
             "trial_title": ps["identificationModule"].get("briefTitle"),
             "trial_sponsor": ps["sponsorCollaboratorsModule"]["leadSponsor"]["name"],
+            "phase": ", ".join(p.replace("PHASE", "Phase ") for p in ps["designModule"].get("phases", [])),
+            "participants": ps["designModule"].get("enrollmentInfo", {}).get("count"),
             "trial_start": ps["statusModule"].get("startDateStruct", {}).get("date"),
             "trial_completed": ps["statusModule"].get("completionDateStruct", {}).get("date"),
             "sampled_for": stratum,
         }
-        links += [{"row": f"L{len(links) + i}"} | trial | r for i, r in enumerate(link_trial(ps, data), 1)]
-        drugs += [{"row": f"D{len(drugs) + i}"} | trial | r for i, r in enumerate(drug_rows(ps, data), 1)]
-        papers.append({"row": f"P{len(papers) + 1}"} | trial | paper_row(ps))
+        mine = [{"row": f"L{len(links) + i}"} | trial | r for i, r in enumerate(link_trial(ps, data), 1)]
+        tested = [{"row": f"D{len(drugs) + i}"} | trial | r for i, r in enumerate(drug_rows(ps, data), 1)]
+        paper = {"row": f"P{len(papers) + 1}"} | trial | paper_row(ps)
+        review.append({"row": len(review) + 1} | review_row(trial, mine, tested, paper))
+        links, drugs, papers = links + mine, drugs + tested, papers + [paper]
+    write_review(args.out, review)
     write_csv(args.out / "papers.csv", PAPER_FIELDS, papers)
     write_csv(args.out / "links.csv", LINK_FIELDS, links)
     write_csv(args.out / "drugs.csv", DRUG_FIELDS, drugs)
-    write_html(args.out / "links.html", links, drugs, papers)
     counts = f"{len(links)} trial links, {len(drugs)} drugs and {sum('pmid' in p for p in papers)} results papers"
-    print(f"{counts} for {len(picked)} trials → {args.out}/links.html")
+    print(f"{counts} for {len(picked)} trials → {args.out}/review.html")
 
 
 if __name__ == "__main__":

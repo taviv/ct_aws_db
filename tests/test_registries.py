@@ -114,3 +114,16 @@ def test_fda_listed_biologics_fill_the_drugsfda_gap():
     ]
     found = reg.fda_listed_biologics(rows, known={"BLA761320"})
     assert [(p["id"], p["approved"], p["date_is"]) for p in found] == [("BLA125787", "2023-12-08", "first marketed")]
+
+
+def test_large_company_phase3_leaves_out_small_combined_phase_and_academic_trials():
+    def study(phases=("PHASE3",), sponsor="INDUSTRY", count=300, kind="DRUG"):
+        return {
+            "designModule": {"phases": list(phases), "enrollmentInfo": {"count": count}},
+            "sponsorCollaboratorsModule": {"leadSponsor": {"class": sponsor}},
+            "armsInterventionsModule": {"interventions": [{"type": kind, "name": "Drugone"}]},
+        }
+
+    assert reg.is_large_company_phase3(study(), 300)
+    for other in ({"phases": ("PHASE2", "PHASE3")}, {"sponsor": "OTHER"}, {"count": 42}, {"kind": "DEVICE"}):
+        assert not reg.is_large_company_phase3(study(**other), 300)

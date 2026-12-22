@@ -119,6 +119,17 @@ def tested_drugs(arms_module: dict) -> list[dict]:
     return distinct or in_experimental
 
 
+def is_large_company_phase3(ps: dict, min_participants: int) -> bool:
+    """A drug trial run by a company, registered as Phase 3 and not Phase 2/3, with enough participants."""
+    design = ps["designModule"]
+    return (
+        design.get("phases") == ["PHASE3"]
+        and ps["sponsorCollaboratorsModule"]["leadSponsor"].get("class") == "INDUSTRY"
+        and design.get("enrollmentInfo", {}).get("count", 0) >= min_participants
+        and bool(tested_drugs(ps.get("armsInterventionsModule", {})))
+    )
+
+
 def same_company(a: str | None, b: str | None) -> bool:
     """Whether two company names start with the same word."""
     x, y = (re.findall(r"[a-z0-9]+", (t or "").lower())[:1] for t in (a, b))
