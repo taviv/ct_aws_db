@@ -128,3 +128,25 @@ def test_read_substances_streams_the_export():
         z.writestr("export.json", json.dumps({"meta": {"a": 1}, "results": records}, indent=2))
     (found,) = dn.read_substances(buffer.getvalue())
     assert (found["unii"], found["moiety"], found["names"]) == ("DABETEX", "DAB", [["Dabigatran etexilate", "of"]])
+
+
+def test_a_product_given_another_way_is_not_the_own_product():
+    patch = _product("PATCH", ["RANIBIZUMAB"], "ACME") | {"route": "TRANSDERMAL"}
+    names = dn.DrugNames(SUBSTANCES, [patch])
+    assert names.matches(("RAN",), [patch], "Acme", set(), route="NASAL")[0][1] == "same drug, other form"
+    assert names.matches(("RAN",), [patch], "Acme", set(), route="TRANSDERMAL")[0][1] == "own product"
+
+
+def test_a_product_citing_the_trial_comes_first():
+    cited = _product("SECOND", ["RANIBIZUMAB"], approved="2022-01-01") | {"id": "BLA2"}
+    first = _product("FIRST", ["RANIBIZUMAB"]) | {"id": "BLA1"}
+    names = dn.DrugNames(SUBSTANCES, [cited, first])
+    found = names.matches(("RAN",), [first, cited], "", set(), cited={"BLA2"})
+    assert [(p["name"], m) for p, m in found] == [("SECOND", "own product"), ("FIRST", "same drug")]
+
+
+def test_hyaluronidase_does_not_make_a_different_drug():
+    records = [_record("DARA", [("Daratumumab", "of")]), _record("HYA", [("Hyaluronidase (human recombinant)", "of")])]
+    product = _product("FASPRO", ["DARATUMUMAB AND HYALURONIDASE (HUMAN RECOMBINANT)"])
+    names = dn.DrugNames([dn._substance(r) for r in records], [product])
+    assert names.matches(("DARA",), [product], "", set())[0][1] == "same drug"

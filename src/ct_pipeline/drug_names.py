@@ -12,12 +12,15 @@ import re
 import zipfile
 
 from ct_pipeline import registries as reg
+from ct_pipeline import treatments
 
 NAME_TYPES = ("of", "cn", "cd", "bn")  # official, common, company code, brand; systematic names are dropped
 REFERENCE_CODES = ("INN", "RXCUI", "ChEMBL", "WHO-ATC")
 MIN_WORD = 6
 INACTIVE = {"Discontinued", "Withdrawn", "Expired", "Lapsed", "Revoked", "Suspended", "Not renewed"}
-MATCHES = ("own product", "same drug", "one component")
+MATCHES = ("own product", "same drug", "same drug, other form", "one component")
+ALIAS = "alias"
+CELL_LINES = {"chocell", "chocells", "verocell", "verocells"}  # what a product is grown in, not a drug
 _NOT_NAMES = {"placebo", "vaccine", "control", "active", "combination", "solution", "regimen", "standard", "balance"}
 
 
@@ -51,32 +54,90 @@ def _substance(r: dict) -> dict:
     moieties = [
         x.get("related_substance", {}).get("unii") for x in r.get("relationships", []) if x["type"] == "ACTIVE MOIETY"
     ]
+    comments = [c.get("comments") or "" for c in r.get("codes", [])]
+    classes = [re.sub(r"\s*\[EPC\]", "", c.split("|")[-1]) for c in comments if c.endswith("[EPC]")]
+    targets = [
+        f"{x['related_substance']['name'].lower()} {x['type'].split('->')[1].lower()}"
+        for x in r.get("relationships", [])
+        if x["type"] in ("TARGET->INHIBITOR", "TARGET->AGONIST") and (x.get("related_substance") or {}).get("name")
+    ]
     return {
         "unii": r["unii"],
         "name": (shown or [n["name"] for n in names] or [r["unii"]])[0],
         "names": [[n["name"], n["type"]] for n in names],
         "moiety": next((m for m in moieties if m), r["unii"]),
         "known": any(c.get("code_system") in REFERENCE_CODES for c in r.get("codes", [])),
+        "class": r.get("substance_class"),
+        "protein_type": (r.get("protein") or {}).get("protein_type"),
+        "fda_class": classes[0] if classes else "",
+        "targets": sorted(set(targets), key=lambda t: not t.endswith("inhibitor")),
     }
 
 
 class DrugNames:
-    def __init__(self, substances: list[dict], products: list[dict]):
+    def __init__(self, substances: list[dict], products: list[dict], thesaurus: list[dict] = ()):
         self.by_unii = {s["unii"]: s for s in substances}
-        self._names, self._brands = {}, {}
+        self._names, self._brands, self._concepts = {}, {}, {}
         for s in substances:
             for name, kind in s["names"]:
-                self._names.setdefault(key(name), {})[s["unii"]] = kind
+                if key(name) not in CELL_LINES:
+                    self._names.setdefault(key(name), {})[s["unii"]] = kind
+        self._vaccines = {}  # the antigens in a vaccine's regulatory record -> the vaccine's own entry
+        self._add_thesaurus(thesaurus)
         for p in products:
             p["substances"] = self._ingredients(p["ingredient_names"])
             if p["substances"]:
                 self._brands.setdefault(key(p["name"]), p["substances"])
         for p in products:
-            p["substances"] = p["substances"] or self._brands.get(key(p["name"]), ())
+            p["substances"] = p["substances"] or self._brands.get(key(p["name"]), ()) or self._ingredients([p["name"]])
+            brand = key((p["name"] or "").split("(")[0])
+            vaccine = next((u for u in self._names.get(brand, ()) if u.startswith("NCIt ")), None)
+            if vaccine and p["substances"]:
+                self._vaccines[frozenset(map(self._moiety, p["substances"]))] = vaccine
+            elif vaccine:
+                p["substances"] = (vaccine,)
+        for p in products:
             p["moieties"] = self.moieties(p["substances"])
 
+    def _add_thesaurus(self, concepts: list[dict]) -> None:
+        """Codes and names the FDA list lacks ('ABP 798' for rituximab), and vaccines, which it has no single
+        substance for. A name shared by two concepts is left out."""
+        owners = {}
+        for c in concepts:
+            for k in {key(n) for n in c["names"]}:
+                owners.setdefault(k, []).append(c)
+        for c in concepts:
+            mine = [n for n in c["names"] if len(key(n)) >= 5 and len(owners[key(n)]) == 1]
+            hit = self._substance_named(c["names"][0])
+            if hit:
+                unii = hit[0]
+            elif mine and "Vaccine" in c["above"] and not any(key(n) in self._names for n in mine):
+                unii = f"NCIt {c['code']}"
+                self.by_unii[unii] = {"unii": unii, "name": c["names"][0], "names": [], "moiety": unii, "known": True}
+            else:
+                continue
+            self._concepts.setdefault(self._moiety(unii), c)
+            for n in mine:
+                if self._names.setdefault(key(n), {unii: ALIAS}) == {unii: ALIAS}:
+                    self.by_unii[unii]["names"].append([n, ALIAS])
+
+    def describe(self, uniis) -> tuple[str, str]:
+        """(treatment type, what it acts on), one part per distinct answer when several drugs are combined."""
+        uniis = [u for u in uniis if self._moiety(u) in self.moieties(uniis)] or sorted(self.moieties(uniis))
+        kinds, actions = [], []
+        for u in uniis:
+            up = self._moiety(u)
+            concept = self._concepts.get(up)
+            kinds.append(treatments.treatment_type(self.by_unii[u], concept))
+            actions.append(next(filter(None, (treatments.acts_on(self.by_unii[x], concept) for x in (u, up))), ""))
+        return tuple(" + ".join(dict.fromkeys(filter(None, part))) for part in (kinds, actions))
+
     def moieties(self, uniis) -> frozenset:
-        return frozenset(map(self._moiety, uniis))
+        """Active moieties; hyaluronidase added to let a drug go under the skin is not a second drug."""
+        found = frozenset(map(self._moiety, uniis))
+        drugs = {u for u in found if not self.by_unii.get(u, {}).get("name", "").lower().startswith("hyaluronidase")}
+        found = frozenset(drugs) or found
+        return frozenset({self._vaccines[found]}) if found in self._vaccines else found
 
     def _moiety(self, unii: str) -> str:
         """End of the chain: a salt points at the drug, which may itself point at the form active in the body."""
@@ -88,11 +149,14 @@ class DrugNames:
     def _named_brand(self, product: dict, trial_names: set[str]) -> bool:
         """Whether the trial spells out this brand; a product sold under its generic name has none."""
         brand = key(product["name"])
-        generic = {key(n) for u in product["substances"] for n, kind in self.by_unii[u]["names"] if kind != "bn"}
-        return len(brand) >= 5 and brand not in generic and any(brand in t for t in trial_names)
+        generic = {
+            key(n) for u in product["substances"] for n, kind in self.by_unii[u]["names"] if kind not in ("bn", ALIAS)
+        }
+        return len(brand) >= 5 and not any(brand in g for g in generic) and any(brand in t for t in trial_names)
 
     def _ingredients(self, names: list[str]) -> tuple:
-        found = [self._substance_named(n) for n in names]
+        parts = [part for n in names for part in ([n] if self._substance_named(n) else re.split(r"(?i)\s+and\s+", n))]
+        found = [self._substance_named(part) for part in parts]
         return tuple(u for u, _ in found) if found and all(found) else ()
 
     def _substance_named(self, name: str) -> tuple[str, str] | None:
@@ -105,7 +169,7 @@ class DrugNames:
                 hits = {u: k for u, k in hits.items() if k == "of"}
             if len(self.moieties(hits)) == 1:
                 u = min(hits, key=lambda u: (hits[u] != "of", not self.by_unii[u]["known"], u))
-                return u, {"cd": "company code", "bn": "brand"}.get(hits[u], "generic name")
+                return u, {"cd": "company code", "bn": "brand", ALIAS: "NCI Thesaurus"}.get(hits[u], "generic name")
         return None
 
     def _lookup(self, name: str) -> tuple[tuple, str] | None:
@@ -165,16 +229,21 @@ class DrugNames:
                     codes.setdefault(key(name), name)
         return list(codes.values())
 
-    def matches(self, uniis, products: list[dict], sponsor: str | None, trial_names: set[str]) -> list[tuple]:
+    def matches(self, uniis, products: list[dict], sponsor: str | None, trial_names: set[str], **trial) -> list[tuple]:
         """(product, match) for products with exactly the trial's drugs; failing that, those covering one
-        component. 'own product' needs the same drugs and the trial's brand or sponsor. Products still on the
-        market come first, then the earliest approval."""
-        wanted = self.moieties(uniis)
+        component. 'own product' needs the same drugs and the trial's brand or sponsor, or a label citing the
+        trial (`cited`: application numbers). `route` is the route the trial's drug name spells out. Products
+        citing the trial come first, then those still on the market, then the earliest approval."""
+        wanted, cited, route = self.moieties(uniis), trial.get("cited", ()), trial.get("route")
         found = [(p, "same drug") for p in products if p["moieties"] and p["moieties"] == wanted]
         found = found or [(p, "one component") for p in products if p["moieties"] and p["moieties"] < wanted]
         ranked = []
         for p, match in found:
-            own = self._named_brand(p, trial_names) or reg.same_company(p["holder"], sponsor)
-            match = "own product" if own and match == "same drug" else match
-            ranked.append(((MATCHES.index(match), not own, p.get("status") in INACTIVE, p["approved"]), p, match))
+            own = p["id"] in cited or self._named_brand(p, trial_names) or reg.same_company(p["holder"], sponsor)
+            if match == "same drug" and route and p.get("route") and route not in p["route"]:
+                match = "same drug, other form"
+            elif match == "same drug" and own:
+                match = "own product"
+            rank = (MATCHES.index(match), p["id"] not in cited, not own, p.get("status") in INACTIVE, p["approved"])
+            ranked.append((rank, p, match))
         return [(p, match) for _, p, match in sorted(ranked, key=lambda x: x[0])]

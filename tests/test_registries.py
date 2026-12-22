@@ -1,3 +1,5 @@
+import pytest
+
 from ct_pipeline import registries as reg
 
 
@@ -127,3 +129,45 @@ def test_large_company_phase3_leaves_out_small_combined_phase_and_academic_trial
     assert reg.is_large_company_phase3(study(), 300)
     for other in ({"phases": ("PHASE2", "PHASE3")}, {"sponsor": "OTHER"}, {"count": 42}, {"kind": "DEVICE"}):
         assert not reg.is_large_company_phase3(study(**other), 300)
+
+
+def test_expand_abbreviation_uses_the_trial_title():
+    title = "Study of Fluticasone Furoate/Vilanterol (FF/VI) Compared to FF in Asthma"
+    assert "Fluticasone Furoate/Vilanterol" in reg.expand_abbreviation("FF/VI via ELLIPTA", [title, None])
+    assert reg.expand_abbreviation("Placebo", [title]) == []
+
+
+@pytest.mark.parametrize(
+    ("dates", "since", "expected"),
+    [
+        (
+            ["2019-08-16", "2021-12-14"],
+            "2021-12-20",
+            "FDA label cites this trial since 2021-12-20; approval 2021-12-14",
+        ),
+        (["2013-05-10"], "2024-06-27", "FDA label cites this trial since 2024-06-27"),
+        (["2019-08-16", "2019-12-01"], None, ""),
+        (["2020-12-17"], None, "possible: first approved 2020-12-17, after the trial (no FDA label cites this trial)"),
+        (
+            ["2010-01-01", "2020-12-17"],
+            None,
+            "possible: new use or data approved 2020-12-17; use not stated (no FDA label cites this trial)",
+        ),
+    ],
+)
+def test_us_trial_use(dates, since, expected):
+    product = {"approved": dates[0], "use_dates": dates}
+    assert reg.us_trial_use([product], "2019-09-26", since) == expected
+
+
+def test_canada_trial_use_needs_the_trials_condition():
+    nocs = [
+        {"noc_number": 1, "noc_date": "2022-01-01", "noc_reason_supplement": "New indication: treatment of asthma"},
+        {"noc_number": 2, "noc_date": "2022-02-01", "noc_reason_supplement": "New indication for patients with gout"},
+        {"noc_number": 3, "noc_date": "2022-03-01", "noc_reason_supplement": "NEW INDICATION"},
+        {"noc_number": 4, "noc_date": "2022-04-01", "noc_reason_supplement": "New manufacturing site"},
+    ]
+    uses = reg.noc_new_uses(nocs, [{"noc_number": i, "noc_br_brandname": "Brand"} for i in (1, 2, 3, 4)])["BRAND"]
+    use = reg.canada_trial_use([{"approved": "2010-01-01"}], uses, ["Asthma"], "2020-01")
+    assert use == "possible: 2022-01-01, New indication: treatment of asthma; 2022-03-01, use not stated"
+    assert reg.canada_trial_use([{"approved": "2010-01-01"}], uses[:2], ["Migraine"], "2020-01") == ""

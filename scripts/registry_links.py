@@ -6,11 +6,13 @@ tested drug's names and brands) and papers.csv (the PubMed results paper) hold t
 
   python scripts/registry_links.py                    # seeded random sample of 10 trials started 2016+
   python scripts/registry_links.py --ids NCT03504397,NCT04246047
+  python scripts/registry_links.py --approved         # only drugs approved in the US, EU or Canada
 
 The sample is drawn from company-sponsored trials registered as Phase 3 only (not Phase 2/3) with at least 300
 participants, to leave out small exploratory studies; approval status plays no part. It is stratified so that
 every kind of link gets tested: 2 trials each with a EudraCT number, an EU CT number, a Health Canada portal
 record and an FDA label citation, plus 2 drug trials with none of these. It is not an estimate of coverage.
+With --approved it is 10 trials whose own drug or vaccine was approved, spread over the types of treatment.
 Uses public sources only (no AWS); downloads are cached in <out>/cache.
 """
 
@@ -33,6 +35,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 from ct_pipeline import publications as pub  # noqa: E402
 from ct_pipeline import registries as reg  # noqa: E402
+from ct_pipeline import treatments  # noqa: E402
 from ct_pipeline.drug_names import INACTIVE, DrugNames, key, read_substances  # noqa: E402
 from ct_pipeline.fetch import API_BASE_URL  # noqa: E402
 from ct_pipeline.reference import http_get  # noqa: E402
@@ -53,6 +56,8 @@ SOURCES = {
     "noc_ingredients.json": f"{NOC_API}/medicinalingredient/?lang=en&type=json",
     "noc_brands.json": f"{NOC_API}/drugproduct/?lang=en&type=json",
 } | {n: f"{OPENFDA_FILES}/nsde/other-nsde-{i:04}-of-0003.json.zip" for i, n in enumerate(NDC_FILES, 1)}
+THESAURUS = "https://evs.nci.nih.gov/ftp1/NCI_Thesaurus/Thesaurus.FLAT.zip"
+DAILYMED = "https://dailymed.nlm.nih.gov/dailymed"
 SUBSTANCES = f"{OPENFDA_FILES}/substance/other-substance-0001-of-0001.json.zip"
 STRATA = ("EudraCT number", "EU CT number", "Health Canada record", "FDA label citation", "no registry id")
 TRIAL = [
@@ -67,10 +72,12 @@ TRIAL = [
     "sampled_for",
 ]
 VERDICT = ["your_verdict", "your_notes"]
+REVIEWER_FIELDS = ["type_ok", "drug_ok", "approvals_ok", "records_ok", "paper_ok", "your_notes"]
 REVIEW_FIELDS = TRIAL + [
-    "drug_in_trial", "generic_name", "company_codes", "approval_us", "approval_eu", "approval_canada",
+    "treatment_type", "acts_on", "drug_in_trial", "generic_name", "company_codes",
+    "approval_us", "approval_eu", "approval_canada", "approval_for_this_trial_us", "approval_for_this_trial_canada",
     "eu_record", "health_canada_record", "fda_label", "pmid", "paper", "conclusion", "paper_check",
-    "drug_ok", "approvals_ok", "records_ok", "paper_ok", "your_notes",
+    *REVIEWER_FIELDS,
 ]  # fmt: skip
 LINK_FIELDS = (
     TRIAL + ["source", "method", "record_id", "record_title", "record_detail", "record_date", "check", "url"] + VERDICT
@@ -82,15 +89,25 @@ PAPER_FIELDS = TRIAL + [
 ]  # fmt: skip
 DRUG_FIELDS = (
     TRIAL
-    + ["name_in_trial", "other_names_in_trial", "generic_name", "unii", "company_codes", "found_by"]
+    + [
+        "name_in_trial",
+        "other_names_in_trial",
+        "treatment_type",
+        "acts_on",
+        "generic_name",
+        "unii",
+        "company_codes",
+        "found_by",
+    ]
     + [f"{field}_{c}" for c in REGULATORS.values() for field in ("brand", "match", "approved", "record", "url")]
+    + ["trial_use_us", "trial_use_ca"]
     + VERDICT
 )
 
 
 PHASE3_FIELDS = (
     "IdentificationModule", "StatusModule", "SponsorCollaboratorsModule", "ArmsInterventionsModule",
-    "DesignModule", "ReferencesModule", "HasResults",
+    "DesignModule", "ConditionsModule", "ReferencesModule", "HasResults",
 )  # fmt: skip
 
 
@@ -272,20 +289,36 @@ def link_trial(ps: dict, data: dict) -> list[dict]:
 
 def drug_rows(ps: dict, data: dict) -> list[dict]:
     """One row per distinct drug tested, with its brands and first approval per regulator."""
-    names, nct_id = data["names"], ps["identificationModule"]["nctId"]
+    names, ident = data["names"], ps["identificationModule"]
+    nct_id = ident["nctId"]
+    labels = data["labels"].get(nct_id, [])
     sponsor = ps["sponsorCollaboratorsModule"]["leadSponsor"]["name"]
+    titles = [ident.get("officialTitle"), ident.get("briefTitle")]
     groups = {}
     for x in reg.tested_drugs(ps.get("armsInterventionsModule", {})):
         uniis, how = names.resolve(x)
+        for longer in [] if uniis else reg.expand_abbreviation(x["name"], titles):
+            uniis, how = names.resolve({"name": longer})
+            if uniis:
+                how = f"trial title: {longer}"
+                break
         g = groups.setdefault(names.moieties(uniis) or x["name"], {"uniis": uniis, "how": how, "in_trial": []})
         g["in_trial"].append(x)
-    label_brands = {key(lab["brand"].split(" ")[0]) for lab in data["labels"].get(nct_id, [])}
+    label_brands = {key(lab["brand"].split(" ")[0]) for lab in labels}
+    cited = {lab["application"] for lab in labels}
     rows = []
     for g in groups.values():
         uniis = g["uniis"]
         others = list(dict.fromkeys(o for x in g["in_trial"] for o in x.get("otherNames") or []))
         spelled = {key(n) for n in [x["name"] for x in g["in_trial"]] + others} | label_brands
+        kind, acts_on = names.describe(uniis) if uniis else ("", "")
+        if kind in ("", treatments.BIOLOGICAL, treatments.NOT_IDENTIFIED):
+            trial_text = {"name": g["in_trial"][0]["name"], "otherNames": others + [t for t in titles if t]}
+            found = (treatments.type_from_trial(t) for t in (*g["in_trial"], trial_text))
+            kind = next((k for k in found if k != treatments.NOT_IDENTIFIED), kind or treatments.NOT_IDENTIFIED)
         row = {
+            "treatment_type": kind,
+            "acts_on": acts_on,
             "name_in_trial": "; ".join(dict.fromkeys(x["name"] for x in g["in_trial"])),
             "other_names_in_trial": "; ".join(others),
             "generic_name": " + ".join(names.by_unii[u]["name"].lower() for u in uniis),
@@ -293,19 +326,25 @@ def drug_rows(ps: dict, data: dict) -> list[dict]:
             "company_codes": ", ".join(names.company_codes(uniis)[:6]) if len(uniis) == 1 else "",
             "found_by": g["how"],
         }
+        shelves = [data["products"][x] for x in REGULATORS]
+        found = [names.matches(uniis, shelf, sponsor, spelled) if uniis else [] for shelf in shelves]
+        # FDA's list of vaccines has no company, so a brand that is the trial's own elsewhere counts here too
+        spelled |= {key(p["name"]) for hits in found for p, match in hits if match == "own product"}
         for regulator, c in REGULATORS.items():
-            hits = names.matches(uniis, data["products"][regulator], sponsor, spelled) if uniis else []
+            route = reg.named_route(g["in_trial"][0]["name"])
+            shelf = data["products"][regulator]
+            hits = names.matches(uniis, shelf, sponsor, spelled, cited=cited, route=route) if uniis else []
             if not hits:
                 national = data["ema_national"].get(names.moieties(uniis)) if regulator == "EMA" and uniis else None
                 row[f"match_{c}"] = "national approvals only" if national else "none found" if uniis else "not searched"
                 row[f"url_{c}"] = national
                 continue
             p, match = hits[0]
-            brands = list(
-                dict.fromkeys(
-                    (h["name"] or "").upper() for h, m in hits if (m, h["moieties"]) == (match, p["moieties"])
-                )
-            )
+            brands = {}
+            for h, m in hits:
+                if (m, h["moieties"]) == (match, p["moieties"]) and h["name"]:
+                    brands.setdefault(h["name"].upper(), h["approved"])
+            brands = [b if d == p["approved"] or match != "own product" else f"{b} ({d})" for b, d in brands.items()]
             more = f" (+{len(brands) - 3} more)" if len(brands) > 3 else ""
             covers = " + ".join(names.by_unii[u]["name"].lower() for u in p["substances"])
             status = p.get("status") if p.get("status") in INACTIVE else ""
@@ -315,9 +354,54 @@ def drug_rows(ps: dict, data: dict) -> list[dict]:
                 f"approved_{c}": p["approved"] + (f" ({p['date_is']})" if p.get("date_is") else ""),
                 f"record_{c}": p["id"] + (f" ({status.lower()})" if status else ""),
                 f"url_{c}": p["url"],
+                f"own_{c}": [h for h, m in hits if m == "own product"],
             }
         rows.append(row)
     return rows
+
+
+@functools.cache
+def label_first_citing(set_id: str, nct_id: str) -> str | None:
+    """Date of the first published version of an FDA label that cites the trial; assumes later ones still do."""
+    versions = json.loads(http_get(f"{DAILYMED}/services/v2/spls/{set_id}/history.json?pagesize=100"))
+    history = sorted((v["spl_version"], v["published_date"]) for v in versions["data"]["history"])
+
+    def cites(version: int) -> bool:
+        time.sleep(0.3)
+        body = http_get(f"{DAILYMED}/getFile.cfm?setid={set_id}&type=zip&version={version}")
+        with zipfile.ZipFile(io.BytesIO(body)) as z:
+            return any(nct_id.encode() in z.read(n) for n in z.namelist() if n.endswith(".xml"))
+
+    low, high = 0, len(history) - 1
+    if not history or not cites(history[high][0]):
+        return None
+    while low < high:
+        middle = (low + high) // 2
+        low, high = (low, middle) if cites(history[middle][0]) else (middle + 1, high)
+    return time.strftime("%Y-%m-%d", time.strptime(history[low][1], "%b %d, %Y"))
+
+
+def add_trial_uses(ps: dict, rows: list[dict], data: dict) -> None:
+    """The approval that this trial could have led to, as opposed to the drug's first one."""
+    nct_id = ps["identificationModule"]["nctId"]
+    done = ps["statusModule"].get("primaryCompletionDateStruct", {}).get("date", "")
+    conditions = ps.get("conditionsModule", {}).get("conditions", [])
+    for row in rows:
+        us, ca = row.get("own_us"), row.get("own_ca")
+        if us:
+            ids = {p["id"] for p in us}
+            cited_in = {x["set_id"] for x in data["labels"].get(nct_id, []) if x["application"] in ids}
+            since = min(filter(None, (label_first_citing(s, nct_id) for s in cited_in)), default=None)
+            row["trial_use_us"] = reg.us_trial_use(us, done, since)
+        if ca:
+            brands = {(p["name"] or "").upper() for p in ca} - {""}
+            uses = {
+                u
+                for b, found in data["new_uses"].items()
+                for u in found
+                if any(f"{b} ".startswith(f"{x} ") for x in brands)
+            }
+            row["trial_use_ca"] = reg.canada_trial_use(ca, sorted(uses), conditions, done)
 
 
 def pubmed(tool: str, **params) -> bytes:
@@ -408,12 +492,16 @@ def review_row(trial: dict, links: list[dict], drugs: list[dict], paper: dict) -
     citation = f"{paper['journal']} {paper['published']}. {paper['paper_title']}" if found else ""
     posted = paper["results_on_ctgov"]
     return trial | {
+        "treatment_type": [(d["treatment_type"], None, "") for d in drugs],
+        "acts_on": [(d["acts_on"], None, "") for d in drugs if d["acts_on"]],
         "drug_in_trial": [(d["name_in_trial"], None, d["other_names_in_trial"]) for d in drugs],
         "generic_name": [(d["generic_name"] or "not identified", None, d["unii"]) for d in drugs],
         "company_codes": [(d["company_codes"], None, "") for d in drugs if d["company_codes"]],
         "approval_us": [approval(d, "us") for d in drugs],
         "approval_eu": [approval(d, "eu") for d in drugs],
         "approval_canada": [approval(d, "ca") for d in drugs],
+        "approval_for_this_trial_us": [(d["trial_use_us"], None, "") for d in drugs if d.get("trial_use_us")],
+        "approval_for_this_trial_canada": [(d["trial_use_ca"], None, "") for d in drugs if d.get("trial_use_ca")],
         "eu_record": records("EU"),
         "health_canada_record": records("Health Canada"),
         "fda_label": records("FDA"),
@@ -440,8 +528,11 @@ def write_review(out: Path, rows: list[dict]) -> None:
             text + (f" [{detail}]" if detail else "") + (f" {url}" if url else "") for text, url, detail in items
         )
 
-    head = ["Row", "Trial", "Drug tested", "Generic name", "US approval", "EU approval", "Canada approval"]
+    head = ["Row", "Trial", "Treatment type", "Drug tested", "US approval", "EU approval", "Canada approval"]
+    head += ["Approval linked to this trial"]
     head += ["Trial records (EU, Canada, FDA label)", "Results paper", "Authors' conclusion"]
+    noted = any(r.get("your_notes") for r in rows)
+    head += ["Your note"] if noted else []
     body = []
     for r in rows:
         facts = (
@@ -454,23 +545,34 @@ def write_review(out: Path, rows: list[dict]) -> None:
             for text, url, detail in r[column]
         ]
         paper = [(f"PMID {text}", url, r["paper"][0][0]) for text, url, _ in r["pmid"]] + r["paper"][bool(r["pmid"]) :]
-        cells = [r["drug_in_trial"], r["generic_name"], r["approval_us"], r["approval_eu"], r["approval_canada"]]
+        drug = [
+            (text, None, "; ".join(filter(None, (names[0], other))))
+            for (text, _, other), names in zip(r["drug_in_trial"], r["generic_name"], strict=True)
+        ]
+        uses = [("US", None, t) for t, _, _ in r["approval_for_this_trial_us"]]
+        uses += [("Canada", None, t) for t, _, _ in r["approval_for_this_trial_canada"]]
+        kinds = r["treatment_type"] + [("", None, t) for t, _, _ in r["acts_on"]]
+        cells = [kinds, drug, r["approval_us"], r["approval_eu"], r["approval_canada"], uses]
         cells = [[study], *cells, records, paper + [("", None, r["paper_check"][0][0])], r["conclusion"]]
+        cells += [[(r.get("your_notes", ""), None, "")]] if noted else []
         body.append(f"<tr><td>{r['row']}" + "".join(map(cell, cells)) + "</tr>")
     page = (
         "<!doctype html><html lang=en><meta charset=utf-8><meta name=viewport content='width=device-width'>"
         "<title>Phase 3 trials to review</title><style>"
         "body{font:14px/1.45 system-ui,sans-serif;margin:24px;color:#1c2733;background:#fff}"
         "p{margin:2px 0 12px;color:#4a5866;max-width:900px}.scroll{overflow-x:auto}"
-        "table{border-collapse:collapse;min-width:1900px;width:100%}th{font-weight:600}"
+        "table{border-collapse:collapse;min-width:2200px;width:100%}th{font-weight:600}"
         "th,td{border-bottom:1px solid #d9e0e6;padding:8px;text-align:left;vertical-align:top;overflow-wrap:anywhere}"
-        "th:nth-child(1){min-width:32px}th:nth-child(4){min-width:120px}th:nth-child(2),th:nth-child(8),th:nth-child(9){width:15%}th:nth-child(10){width:17%}"
+        "th:nth-child(1){min-width:32px}th:nth-child(3),th:nth-child(4){min-width:140px}th:nth-child(n+5):nth-child(-n+7){min-width:125px}"
+        "th:nth-child(2),th:nth-child(n+8):nth-child(-n+10){width:12%}th:nth-child(11){width:14%}"
         "td div+div{margin-top:8px}a{color:#0b5cad}small{display:block;color:#4a5866}span{color:#4a5866}"
         "</style><h1>Phase 3 trials to review</h1><p>One row per trial. When a trial tests several drugs, they are "
         "listed in the same order in every column.</p><p><b>Own product</b>: same drug, and the brand or company "
         "matches the trial. <b>Same drug</b>: same active ingredients, possibly another company's product. "
-        "<b>One component</b>: a product with only part of the tested combination, not an approval of it. None of "
-        "these shows that the trial supported the approval.</p><div class=scroll><table><tr>"
+        "<b>Other form</b>: same drug given another way, such as a patch instead of a nasal gel. "
+        "<b>One component</b>: a product with only part of the tested combination, not an approval of it. "
+        "<b>Approval linked to this trial</b>: confirmed only where the FDA label cites the trial; entries marked "
+        "possible are based on dates only and may be for another disease.</p><div class=scroll><table><tr>"
         + "".join(f"<th>{h}" for h in head)
         + "</tr>"
         + "\n".join(body)
@@ -481,9 +583,29 @@ def write_review(out: Path, rows: list[dict]) -> None:
     write_csv(out / "review.csv", REVIEW_FIELDS, sheet)
 
 
+def approved_sample(trials: dict, data: dict, seed: int, size: int) -> dict[str, str]:
+    """Trials whose own first-listed drug is approved in at least one region, taking the treatment types in turn."""
+    pools = {}
+    for n in sorted(trials):
+        rows = drug_rows(trials[n], data)
+        if any(rows[0][f"match_{c}"] == "own product" for c in REGULATORS.values()):
+            pools.setdefault(rows[0]["treatment_type"], []).append(n)
+    for kind, pool in sorted(pools.items(), key=lambda x: -len(x[1])):
+        print(f"{kind}: {len(pool)} trials of approved drugs", file=sys.stderr)
+    rng, picked = random.Random(seed), {}
+    unclear = (treatments.BIOLOGICAL, treatments.NOT_IDENTIFIED)
+    kinds = sorted((k for k in pools if "+" not in k and k not in unclear), key=lambda k: -len(pools[k]))
+    while len(picked) < min(size, sum(len(pools[k]) for k in kinds)):
+        for kind in kinds:
+            free = [n for n in pools[kind] if n not in picked]
+            if free and len(picked) < size:
+                picked[rng.choice(free)] = f"approved, {kind}"
+    return picked
+
+
 def write_csv(path: Path, fields: list[str], rows: list[dict]) -> None:
     with open(path, "w", newline="", encoding="utf-8-sig") as f:
-        w = csv.DictWriter(f, fields)
+        w = csv.DictWriter(f, fields, extrasaction="ignore")
         w.writeheader()
         w.writerows(rows)
 
@@ -508,6 +630,8 @@ def main() -> None:
     ap.add_argument("--per-stratum", type=int, default=2)
     ap.add_argument("--start-year", type=int, default=2016)
     ap.add_argument("--min-participants", type=int, default=300)
+    ap.add_argument("--approved", action="store_true", help="sample only drugs approved in the US, EU or Canada")
+    ap.add_argument("--notes", type=Path, help="reviewed review.csv whose verdicts and notes to carry over")
     ap.add_argument("--out", type=Path, default=Path("registry_links"))
     args = ap.parse_args()
     cache = args.out / "cache"
@@ -528,17 +652,21 @@ def main() -> None:
             *(json.loads(raw[n]) for n in ("noc.json", "noc_ingredients.json", "noc_brands.json"))
         ),
     }
-    substances = cached(cache, "substances.json", lambda: json.dumps(read_substances(http_get(SUBSTANCES))).encode())
-    names = DrugNames(json.loads(substances), [p for ps in products.values() for p in ps])
+    substances = cached(
+        cache, "substance_records.json", lambda: json.dumps(read_substances(http_get(SUBSTANCES))).encode()
+    )
+    thesaurus = treatments.read_thesaurus(cached(cache, "ncit.zip", functools.partial(http_get, THESAURUS)))
+    names = DrugNames(json.loads(substances), [p for ps in products.values() for p in ps], thesaurus)
     data = {
         "hc": reg.index_health_canada(json.loads(cached(cache, "hc_portal.json", lambda: health_canada_csv(cache)))),
         "labels": labels,
         "products": products,
         "names": names,
+        "new_uses": reg.noc_new_uses(json.loads(raw["noc.json"]), json.loads(raw["noc_brands.json"])),
         "ema_national": national_moieties(names, json.loads(raw["ema_psusa.json"])["data"]),
     }
     pool = json.loads(
-        cached(cache, f"completed_phase3_{args.start_year}.json", lambda: completed_phase3(args.start_year))
+        cached(cache, f"completed_phase3_trials_{args.start_year}.json", lambda: completed_phase3(args.start_year))
     )
     trials = {ps["identificationModule"]["nctId"]: ps for ps in pool}
     if args.ids:
@@ -549,8 +677,15 @@ def main() -> None:
     else:
         large = {n: ps for n, ps in trials.items() if reg.is_large_company_phase3(ps, args.min_participants)}
         print(f"{len(large)} of {len(trials)} trials are large, company-sponsored and Phase 3 only", file=sys.stderr)
-        picked = stratified_sample(large, data, args.seed, args.per_stratum)
+        if args.approved:
+            picked = approved_sample(large, data, args.seed, args.per_stratum * len(STRATA))
+        else:
+            picked = stratified_sample(large, data, args.seed, args.per_stratum)
 
+    notes = {}
+    if args.notes:
+        with open(args.notes, newline="", encoding="utf-8-sig") as f:
+            notes = {r["nct_id"]: {k: r[k] for k in REVIEWER_FIELDS if r.get(k)} for r in csv.DictReader(f)}
     links, drugs, papers, review = [], [], [], []
     for n, stratum in picked.items():
         ps = trials[n]
@@ -565,9 +700,11 @@ def main() -> None:
             "sampled_for": stratum,
         }
         mine = [{"row": f"L{len(links) + i}"} | trial | r for i, r in enumerate(link_trial(ps, data), 1)]
-        tested = [{"row": f"D{len(drugs) + i}"} | trial | r for i, r in enumerate(drug_rows(ps, data), 1)]
+        found = drug_rows(ps, data)
+        add_trial_uses(ps, found, data)
+        tested = [{"row": f"D{len(drugs) + i}"} | trial | r for i, r in enumerate(found, 1)]
         paper = {"row": f"P{len(papers) + 1}"} | trial | paper_row(ps)
-        review.append({"row": len(review) + 1} | review_row(trial, mine, tested, paper))
+        review.append({"row": len(review) + 1} | review_row(trial, mine, tested, paper) | notes.get(n, {}))
         links, drugs, papers = links + mine, drugs + tested, papers + [paper]
     write_review(args.out, review)
     write_csv(args.out / "papers.csv", PAPER_FIELDS, papers)

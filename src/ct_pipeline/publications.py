@@ -28,7 +28,7 @@ _DESIGN_TITLE = re.compile(
     r"\b(protocol|rationale|study design|trial design|design of|design and|baseline characteristics)\b", re.I
 )
 _SIDE_TITLE = re.compile(
-    r"\b(post[- ]?hoc|pooled|subgroup|sub-?study|integrated|mapping|exploratory|predictors?|"
+    r"\b(post[- ]?hoc|pooled|subgroup|sub-?study|integrated|mapping|exploratory|predictors?|indirect comparison|"
     r"(secondary|resistance|cost|economic) analys[ie]s|cost-effectiveness)\b",
     re.I,
 )
