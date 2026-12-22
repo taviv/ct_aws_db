@@ -66,23 +66,6 @@ def test_tested_drugs_drop_background_and_comparator():
     assert [d["name"] for d in reg.tested_drugs(module)] == ["oxaliplatin"]
 
 
-def _product(brand, ingredients, approved, number="1"):
-    return reg._product("FDA", number, brand, ingredients, approved, "", "")
-
-
-def test_combination_beats_its_components_and_earliest_approval_comes_first():
-    products = [
-        _product("Diovan", ["VALSARTAN"], "1996-12-23"),
-        _product("Entresto", ["SACUBITRIL", "VALSARTAN"], "2015-07-07"),
-        _product("Entresto Sprinkle", ["SACUBITRIL", "VALSARTAN"], "2024-04-12"),
-        _product("Exforge", ["AMLODIPINE BESYLATE", "VALSARTAN"], "2007-06-20"),
-    ]
-    names = reg.drug_names({"name": "Sacubitril/valsartan (LCZ696)"})
-    assert [p["name"] for p in reg.match_products(names, products)] == ["Entresto", "Entresto Sprinkle"]
-    assert [p["name"] for p in reg.match_products({"valsartan"}, products)] == ["Diovan"]
-    assert reg.match_products({"unknown drug"}, products) == []
-
-
 def test_fda_products_skip_generics_and_unapproved():
     def app(number, status):
         return {
@@ -95,8 +78,8 @@ def test_fda_products_skip_generics_and_unapproved():
         }
 
     found = reg.fda_products([app("BLA761365", "AP"), app("ANDA1", "AP"), app("NDA2", "TA")])
-    assert [(p["id"], p["approved"], p["ingredients"]) for p in found] == [
-        ("BLA761365", "2024-10-18", frozenset({"zolbetuximab"}))
+    assert [(p["id"], p["approved"], p["ingredient_names"]) for p in found] == [
+        ("BLA761365", "2024-10-18", ["ZOLBETUXIMAB-CLZB"])
     ]
 
 
@@ -111,25 +94,23 @@ def test_noc_products_keep_new_drug_submissions_and_separate_products():
     ]
     brands = [{"noc_number": 1, "noc_br_product_id": 10, "noc_br_brandname": "BRANDY"}]
     found = reg.noc_products(nocs, ingredients, brands)
-    assert sorted((p["brand"], *p["ingredients"]) for p in found) == [("", "drugtwo"), ("brandy", "drugone")]
+    assert sorted((p["name"] or "", *p["ingredient_names"]) for p in found) == [("", "DRUGTWO"), ("BRANDY", "DRUGONE")]
 
 
-def test_hyphenated_and_partial_combinations():
-    axs05 = {"name": "AXS-05 (dextromethorphan-bupropion)"}
-    assert {"dextromethorphan", "bupropion"} <= reg.drug_names(axs05)
-    assert reg.combination_size(axs05) == 2
-    assert reg.combination_size({"name": "Netarsudil 0.01%/latanoprost 0.005% ophthalmic solution"}) == 2
-    assert reg.combination_size({"name": "Faricimab (RO6867461)"}) == 1
+def test_fda_listed_biologics_fill_the_drugsfda_gap():
+    def listing(number, brand, started, category="BLA"):
+        return {
+            "application_number_or_citation": number,
+            "proprietary_name": brand,
+            "marketing_start_date": started,
+            "marketing_category": category,
+        }
 
-
-def test_sponsors_own_product_comes_first():
-    avastin = reg._product("FDA", "1", "AVASTIN", ["BEVACIZUMAB"], "2004-02-26", "GENENTECH", "")
-    lytenava = reg._product(
-        "FDA", "2", "LYTENAVA", ["BEVACIZUMAB-VIKG"], "2026-07-24", "OUTLOOK THERAPEUTICS, INC.", ""
-    )
-
-    def first(sponsor):
-        return reg.match_products({"bevacizumab"}, [avastin, lytenava], sponsor)[0]["name"]
-
-    assert first("Outlook Therapeutics, Inc.") == "LYTENAVA"
-    assert first("Cairo University") == "AVASTIN"
+    rows = [
+        listing("BLA125787", "Casgevy", "20240301"),
+        listing("BLA125787", "Casgevy", "20231208"),
+        listing("BLA761320", "Lytenava", "20260724"),
+        listing("NDA215430", "Auvelity", "20220818", "NDA"),
+    ]
+    found = reg.fda_listed_biologics(rows, known={"BLA761320"})
+    assert [(p["id"], p["approved"], p["date_is"]) for p in found] == [("BLA125787", "2023-12-08", "first marketed")]

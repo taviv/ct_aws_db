@@ -91,7 +91,7 @@ scripts/condition_stats.py  condition-coding coverage per phase behind `make con
 scripts/llm_code.py   LLM coding runs and evaluation behind `make llm-eval` / `make llm-code` / `make llm-try`
 scripts/coding_accuracy.py  per-chapter precision/recall vs hand labels behind `make coding-accuracy`
 scripts/recruiting_codes.py  LLM-first codes for recruiting US/Canada phase 3 trials, `make recruiting-codes`
-scripts/registry_links.py    Pilot: FDA, Health Canada and EU links for 10 completed phase 3 trials, for hand validation
+scripts/registry_links.py    Pilot: FDA, Health Canada and EU links and drug names (generic, codes, brands) for 10 completed phase 3 trials
 scripts/umls_coverage.py  what UMLS would add, behind `make umls-coverage`
 statemachine/         Step Functions definition (ASL)
 template.yaml         SAM template: buckets, functions, state machine, schedule, CloudFront, Athena

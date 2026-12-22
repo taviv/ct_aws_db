@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """
-Pilot: link completed Phase 3 trials to FDA, Health Canada and EU records and write a sheet for hand validation.
+Pilot: link completed Phase 3 trials to FDA, Health Canada and EU records and write sheets for hand validation:
+links.csv (registry records of the trial), drugs.csv (each tested drug's generic name, company codes and brands)
+and links.html (both).
 
   python scripts/registry_links.py                    # seeded random sample of 10 trials started 2016+
   python scripts/registry_links.py --ids NCT03504397,NCT04246047
@@ -12,6 +14,7 @@ an estimate of coverage. Uses public sources only (no AWS); downloads are cached
 
 import argparse
 import csv
+import functools
 import html
 import io
 import json
@@ -27,6 +30,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 from ct_pipeline import registries as reg  # noqa: E402
+from ct_pipeline.drug_names import INACTIVE, DrugNames, key, read_substances  # noqa: E402
 from ct_pipeline.fetch import API_BASE_URL  # noqa: E402
 from ct_pipeline.reference import http_get  # noqa: E402
 
@@ -34,18 +38,28 @@ HC_PORTAL = "https://recherche-essais-cliniques.canada.ca"
 NOC_API = "https://health-products.canada.ca/api/notice-of-compliance"
 CTIS = "https://euclinicaltrials.eu"
 OPENFDA_LABELS = "https://api.fda.gov/drug/label.json?search=clinical_studies:NCT*&limit=100"
+OPENFDA_FILES = "https://download.open.fda.gov/other"
+EMA_REPORTS = "https://www.ema.europa.eu/en/documents/report/medicines-output"
+NDC_FILES = [f"ndc_listing_{i}.zip" for i in (1, 2, 3)]
 SOURCES = {
     "drugsfda.zip": "https://download.open.fda.gov/drug/drugsfda/drug-drugsfda-0001-of-0001.json.zip",
-    "ema.json": "https://www.ema.europa.eu/en/documents/report/medicines-output-medicines_json-report_en.json",
+    "ema.json": f"{EMA_REPORTS}-medicines_json-report_en.json",
+    "ema_psusa.json": f"{EMA_REPORTS}-periodic_safety_update_report_single_assessments-output-json-report_en.json",
     "noc.json": f"{NOC_API}/noticeofcompliancemain/?lang=en&type=json",
     "noc_ingredients.json": f"{NOC_API}/medicinalingredient/?lang=en&type=json",
     "noc_brands.json": f"{NOC_API}/drugproduct/?lang=en&type=json",
-}
+} | {n: f"{OPENFDA_FILES}/nsde/other-nsde-{i:04}-of-0003.json.zip" for i, n in enumerate(NDC_FILES, 1)}
+SUBSTANCES = f"{OPENFDA_FILES}/substance/other-substance-0001-of-0001.json.zip"
 STRATA = ("EudraCT number", "EU CT number", "Health Canada record", "FDA label citation", "no registry id")
-FIELDS = [
-    "row", "nct_id", "trial_title", "trial_sponsor", "trial_start", "sampled_for", "source", "method", "tested_drug",
-    "record_id", "record_title", "record_detail", "record_date", "check", "url", "your_verdict", "your_notes",
-]  # fmt: skip
+TRIAL = ["row", "nct_id", "trial_title", "trial_sponsor", "trial_start", "trial_completed", "sampled_for"]
+VERDICT = ["your_verdict", "your_notes"]
+LINK_FIELDS = TRIAL + ["source", "method", "record_id", "record_title", "record_detail", "record_date", "check", "url"]
+REGULATORS = {"FDA": "us", "EMA": "eu", "Health Canada": "ca"}
+DRUG_FIELDS = (
+    TRIAL
+    + ["name_in_trial", "other_names_in_trial", "generic_name", "unii", "company_codes", "found_by"]
+    + [f"{field}_{c}" for c in REGULATORS.values() for field in ("brand", "match", "approved", "record", "url")]
+)
 
 
 def cached(cache: Path, name: str, produce) -> bytes:
@@ -123,6 +137,14 @@ def health_canada_csv(cache: Path) -> bytes:
     return json.dumps([{k: v for k, v in r.items() if not k.startswith("Contact")} for r in rows]).encode()
 
 
+def health_canada_url(control_number: str, nct_id: str) -> str:
+    """The record's own page; its address ends in a condition slug that only the search page gives."""
+    search = f"{HC_PORTAL}/en/search?search_api_fulltext={urllib.parse.quote(control_number or nct_id)}"
+    page = (http_get(search) or b"").decode("utf-8", "replace") if control_number else ""
+    link = re.search(rf'href="(/en/clinical-trial/{re.escape(control_number)}-[^"]*)"', page)
+    return HC_PORTAL + html.unescape(link[1]) if link else search
+
+
 def ctis_record(eu_number: str) -> tuple[str, dict] | None:
     """The CTIS record under its latest resubmission suffix (-00 unless the trial was resubmitted)."""
     for suffix in ("00", "01", "02"):
@@ -194,8 +216,7 @@ def link_trial(ps: dict, data: dict) -> list[dict]:
                 "record_date": r["Approved"],
                 "check": f"protocol number {'matches' if same else 'differs: ' + r['Protocol number']}; "
                 + similarity_note(title, r["Official protocol title"]),
-                "url": f"{HC_PORTAL}/en/search?search_api_fulltext="
-                + urllib.parse.quote(r["Control number"] or nct_id),
+                "url": health_canada_url(r["Control number"], nct_id),
             }
         )
 
@@ -214,44 +235,56 @@ def link_trial(ps: dict, data: dict) -> list[dict]:
             }
         )
 
-    start = ps["statusModule"].get("startDateStruct", {}).get("date", "")
+    return rows
+
+
+def drug_rows(ps: dict, data: dict) -> list[dict]:
+    """One row per distinct drug tested, with its brands and first approval per regulator."""
+    names, nct_id = data["names"], ps["identificationModule"]["nctId"]
     sponsor = ps["sponsorCollaboratorsModule"]["leadSponsor"]["name"]
-    for drug in reg.tested_drugs(ps.get("armsInterventionsModule", {})):
-        names, size = reg.drug_names(drug), reg.combination_size(drug)
-        row = {"method": "name", "tested_drug": drug["name"]}
-        missing = []
-        for regulator, products in data["products"].items():
-            hits = reg.match_products(names, products, sponsor)
+    groups = {}
+    for x in reg.tested_drugs(ps.get("armsInterventionsModule", {})):
+        uniis, how = names.resolve(x)
+        g = groups.setdefault(names.moieties(uniis) or x["name"], {"uniis": uniis, "how": how, "in_trial": []})
+        g["in_trial"].append(x)
+    label_brands = {key(lab["brand"].split(" ")[0]) for lab in data["labels"].get(nct_id, [])}
+    rows = []
+    for g in groups.values():
+        uniis = g["uniis"]
+        others = list(dict.fromkeys(o for x in g["in_trial"] for o in x.get("otherNames") or []))
+        spelled = {key(n) for n in [x["name"] for x in g["in_trial"]] + others} | label_brands
+        row = {
+            "name_in_trial": "; ".join(x["name"] for x in g["in_trial"]),
+            "other_names_in_trial": "; ".join(others),
+            "generic_name": " + ".join(names.by_unii[u]["name"].lower() for u in uniis),
+            "unii": " + ".join(uniis),
+            "company_codes": ", ".join(names.company_codes(uniis)[:6]) if len(uniis) == 1 else "",
+            "found_by": g["how"],
+        }
+        for regulator, c in REGULATORS.items():
+            hits = names.matches(uniis, data["products"][regulator], sponsor, spelled) if uniis else []
             if not hits:
-                missing.append(regulator)
+                national = data["ema_national"].get(names.moieties(uniis)) if regulator == "EMA" and uniis else None
+                row[f"match_{c}"] = "national approvals only" if national else "none found" if uniis else "not searched"
+                row[f"url_{c}"] = national
                 continue
-            p = hits[0]
-            notes = [f"approved {'after' if p['approved'][: len(start)] > start else 'before'} trial start"]
-            if len(p["ingredients"]) < size:
-                notes.append(f"covers only {len(p['ingredients'])} of the {size} drugs in this combination")
-            if reg.same_company(p["holder"], sponsor):
-                notes.append("held by the trial sponsor")
-            if others := len({h["id"] for h in hits} - {p["id"]}):
-                notes.append(f"other approvals of the same drug: {others}")
-            if p.get("status", "Authorised") != "Authorised":
-                notes.append(f"status {p['status']}")
-            rows.append(
-                row
-                | {
-                    "source": f"{regulator}: approval",
-                    "record_id": p["id"],
-                    "record_title": p["name"],
-                    "record_detail": f"{' + '.join(sorted(p['ingredients']))}; {p['holder'] or ''}".strip("; "),
-                    "record_date": p["approved"],
-                    "check": "; ".join(notes),
-                    "url": p["url"],
-                }
+            p, match = hits[0]
+            brands = list(
+                dict.fromkeys(
+                    (h["name"] or "").upper() for h, m in hits if (m, h["moieties"]) == (match, p["moieties"])
+                )
             )
-        if missing:
-            check = "no approved product with this name"
-            if "FDA" in missing and drug["type"] == "BIOLOGICAL":
-                check += "; Drugs@FDA leaves out vaccines, blood products and cell and gene therapies"
-            rows.append(row | {"source": f"No approval found: {', '.join(missing)}", "check": check})
+            more = f" (+{len(brands) - 3} more)" if len(brands) > 3 else ""
+            covers = " + ".join(names.by_unii[u]["name"].lower() for u in p["substances"])
+            status = p.get("status") if p.get("status") in INACTIVE else ""
+            row |= {
+                f"brand_{c}": ", ".join(brands[:3]) + more,
+                f"match_{c}": f"{match}: {covers} only" if match == "one component" else match,
+                f"approved_{c}": p["approved"] + (f" ({p['date_is']})" if p.get("date_is") else ""),
+                f"record_{c}": p["id"] + (f" ({status.lower()})" if status else ""),
+                f"url_{c}": p["url"],
+            }
+        rows.append(row)
     return rows
 
 
@@ -273,42 +306,93 @@ def stratified_sample(trials: dict, data: dict, seed: int, per_stratum: int) -> 
     return picked
 
 
-def write_html(path: Path, rows: list[dict]) -> None:
+def write_html(path: Path, links: list[dict], drugs: list[dict]) -> None:
     e = lambda v: html.escape(str(v or ""))  # noqa: E731
+
+    def anchor(url, text):
+        return f"<a href='{e(url)}' target=_blank rel=noopener>{e(text)}</a>" if url else e(text)
+
+    def table(head, body):
+        head = "".join(f"<th>{h}" for h in head)
+        rows = "".join("<tr>" + "".join(f"<td>{c}" for c in r) + "</tr>" for r in body)
+        return f"<div class=scroll><table><tr>{head}</tr>{rows}</table></div>"
+
     parts = [
-        "<!doctype html><meta charset=utf-8><meta name=viewport content='width=device-width'>"
+        "<!doctype html><html lang=en><meta charset=utf-8><meta name=viewport content='width=device-width'>"
         "<title>Registry link validation</title><style>"
         "body{font:14px/1.45 system-ui,sans-serif;margin:24px;color:#1c2733;background:#fff}"
-        "h2{font-size:16px;margin:32px 0 2px}p{margin:2px 0 8px;color:#4a5866}"
-        ".scroll{overflow-x:auto}table{border-collapse:collapse;width:100%;min-width:900px}"
+        "h2{font-size:16px;margin:36px 0 2px}p{margin:2px 0 8px;color:#4a5866;max-width:900px}"
+        ".scroll{overflow-x:auto;margin-bottom:12px}table{border-collapse:collapse;width:100%;min-width:900px}"
         "th,td{border-bottom:1px solid #d9e0e6;padding:6px 8px;text-align:left;vertical-align:top}"
-        "th{font-weight:600}.name td:nth-child(3){color:#9a4a00;font-weight:600}a{color:#0b5cad}"
-        "</style><h1>Registry links to validate</h1><p>Method: <b>id</b> = the records share a trial number; "
-        "<b>protocol</b> = same sponsor protocol number; <b>name</b> = the drug name matches an approved product, "
-        "which does not show that this trial supported the approval.</p>"
+        "th{font-weight:600}a{color:#0b5cad}small{color:#4a5866}"
+        "</style><h1>Registry links to validate</h1>"
+        "<p>Rows starting with D are the drugs tested, one per drug. Rows starting with L are registry records of the "
+        "trial itself.</p><p><b>Own product</b>: same drug, and the brand or company matches the trial. "
+        "<b>Same drug</b>: same active ingredients, possibly another company's product. <b>One component</b>: a "
+        "product with only part of the tested combination. None of these shows that the trial supported the "
+        "approval.</p>"
     ]
-    for nct_id in dict.fromkeys(r["nct_id"] for r in rows):
-        mine = [r for r in rows if r["nct_id"] == nct_id]
-        t = mine[0]
+    for nct_id in dict.fromkeys(r["nct_id"] for r in drugs + links):
+        mine, tested = ([r for r in rows if r["nct_id"] == nct_id] for rows in (links, drugs))
+        t = (mine + tested)[0]
         parts.append(
-            f"<h2><a href='https://clinicaltrials.gov/study/{nct_id}' target=_blank rel=noopener>{nct_id}</a> "
-            f"{e(t['trial_title'])}</h2><p>{e(t['trial_sponsor'])}, started {e(t['trial_start'])}. "
-            f"Sampled for: {e(t['sampled_for'])}.</p><div class=scroll><table><tr><th>Row<th>Source<th>Method"
-            "<th>Record<th>What the record says<th>Date<th>Automatic check</tr>"
+            f"<h2>{anchor(f'https://clinicaltrials.gov/study/{nct_id}', nct_id)} {e(t['trial_title'])}</h2>"
+            f"<p>{e(t['trial_sponsor'])}. Started {e(t['trial_start'])}, completed {e(t['trial_completed'])}.</p>"
         )
-        for r in mine:
-            record = e(r.get("record_id")) or "none"
-            if r.get("url"):
-                record = f"<a href='{e(r['url'])}' target=_blank rel=noopener>{record}</a>"
-            says = "<br>".join(e(r[k]) for k in ("record_title", "record_detail") if r.get(k))
-            if r.get("tested_drug"):
-                says = f"Trial drug: {e(r['tested_drug'])}<br>{says}"
-            parts.append(
-                f"<tr class={r['method']}><td>{r['row']}<td>{e(r['source'])}<td>{r['method']}<td>{record}"
-                f"<td>{says}<td>{e(r.get('record_date'))}<td>{e(r['check'])}</tr>"
-            )
-        parts.append("</table></div>")
+        body = []
+        for r in tested:
+            cells = [
+                r["row"],
+                e(r["name_in_trial"]) + (f"<br><small>{e(r['other_names_in_trial'])}</small>"),
+                f"{e(r['generic_name']) or 'not identified'}<br><small>{e(r['unii'])}</small>",
+                e(r["company_codes"]),
+            ]
+            for c in REGULATORS.values():
+                facts = " ".join(filter(None, (r.get(f"record_{c}"), r.get(f"approved_{c}"))))
+                brand = r.get(f"brand_{c}")
+                cells.append(
+                    f"{anchor(r.get(f'url_{c}'), brand)}<br>{e(r[f'match_{c}'])}<br><small>{e(facts)}</small>"
+                    if brand
+                    else anchor(r.get(f"url_{c}"), r[f"match_{c}"])
+                )
+            body.append(cells)
+        if body:
+            parts.append(table(["Row", "Name in trial", "Generic name", "Company codes", "US", "EU", "Canada"], body))
+        body = [
+            [
+                r["row"],
+                e(r["source"]),
+                r["method"],
+                anchor(r.get("url"), r["record_id"]),
+                "<br>".join(e(r[k]) for k in ("record_title", "record_detail") if r.get(k)),
+                e(r.get("record_date")),
+                e(r["check"]),
+            ]
+            for r in mine
+        ]
+        if body:
+            parts.append(table(["Row", "Source", "Method", "Record", "What it says", "Date", "Automatic check"], body))
     path.write_text("\n".join(parts), encoding="utf-8")
+
+
+def write_csv(path: Path, fields: list[str], rows: list[dict]) -> None:
+    with open(path, "w", newline="", encoding="utf-8-sig") as f:
+        w = csv.DictWriter(f, fields + VERDICT)
+        w.writeheader()
+        w.writerows(rows)
+
+
+def unzip_json(body: bytes) -> list[dict]:
+    with zipfile.ZipFile(io.BytesIO(body)) as z:
+        return json.loads(z.read(z.namelist()[0]))["results"]
+
+
+def national_moieties(names: DrugNames, assessments: list[dict]) -> dict[frozenset, str]:
+    out = {}
+    for text, url in reg.ema_national_substances(assessments).items():
+        uniis, _ = names.resolve({"name": text.replace(";", " / ")})
+        out.setdefault(names.moieties(uniis), url)
+    return out
 
 
 def main() -> None:
@@ -322,23 +406,29 @@ def main() -> None:
     cache = args.out / "cache"
     cache.mkdir(parents=True, exist_ok=True)
 
-    raw = {name: cached(cache, name, lambda url=url: http_get(url)) for name, url in SOURCES.items()}
-    with zipfile.ZipFile(io.BytesIO(raw["drugsfda.zip"])) as z:
-        drugsfda = json.loads(z.read(z.namelist()[0]))["results"]
+    raw = {name: cached(cache, name, functools.partial(http_get, url)) for name, url in SOURCES.items()}
+    drugsfda = unzip_json(raw["drugsfda.zip"])
+    listings = [r for n in NDC_FILES for r in unzip_json(raw[n])]
+    in_drugsfda = {r["application_number"] for r in drugsfda}
     labels = {}
     for lab in json.loads(cached(cache, "fda_labels.json", fda_labels)):
         for n in lab["cites"]:
             labels.setdefault(n, []).append(lab)
+    products = {
+        "FDA": reg.fda_products(drugsfda) + reg.fda_listed_biologics(listings, in_drugsfda),
+        "EMA": reg.ema_products(json.loads(raw["ema.json"])["data"]),
+        "Health Canada": reg.noc_products(
+            *(json.loads(raw[n]) for n in ("noc.json", "noc_ingredients.json", "noc_brands.json"))
+        ),
+    }
+    substances = cached(cache, "substances.json", lambda: json.dumps(read_substances(http_get(SUBSTANCES))).encode())
+    names = DrugNames(json.loads(substances), [p for ps in products.values() for p in ps])
     data = {
         "hc": reg.index_health_canada(json.loads(cached(cache, "hc_portal.json", lambda: health_canada_csv(cache)))),
         "labels": labels,
-        "products": {
-            "FDA": reg.fda_products(drugsfda),
-            "EMA": reg.ema_products(json.loads(raw["ema.json"])["data"]),
-            "Health Canada": reg.noc_products(
-                *(json.loads(raw[n]) for n in ("noc.json", "noc_ingredients.json", "noc_brands.json"))
-            ),
-        },
+        "products": products,
+        "names": names,
+        "ema_national": national_moieties(names, json.loads(raw["ema_psusa.json"])["data"]),
     }
     pool = json.loads(cached(cache, f"phase3_{args.start_year}.json", lambda: completed_phase3(args.start_year)))
     trials = {ps["identificationModule"]["nctId"]: ps for ps in pool}
@@ -350,7 +440,7 @@ def main() -> None:
     else:
         picked = stratified_sample(trials, data, args.seed, args.per_stratum)
 
-    rows = []
+    links, drugs = [], []
     for n, stratum in picked.items():
         ps = trials[n]
         trial = {
@@ -358,16 +448,15 @@ def main() -> None:
             "trial_title": ps["identificationModule"].get("briefTitle"),
             "trial_sponsor": ps["sponsorCollaboratorsModule"]["leadSponsor"]["name"],
             "trial_start": ps["statusModule"].get("startDateStruct", {}).get("date"),
+            "trial_completed": ps["statusModule"].get("completionDateStruct", {}).get("date"),
             "sampled_for": stratum,
         }
-        for r in link_trial(ps, data):
-            rows.append({"row": len(rows) + 1} | trial | r)
-    with open(args.out / "links.csv", "w", newline="", encoding="utf-8-sig") as f:
-        w = csv.DictWriter(f, FIELDS)
-        w.writeheader()
-        w.writerows(rows)
-    write_html(args.out / "links.html", rows)
-    print(f"{len(rows)} links for {len(picked)} trials → {args.out}/links.csv, {args.out}/links.html")
+        links += [{"row": f"L{len(links) + i}"} | trial | r for i, r in enumerate(link_trial(ps, data), 1)]
+        drugs += [{"row": f"D{len(drugs) + i}"} | trial | r for i, r in enumerate(drug_rows(ps, data), 1)]
+    write_csv(args.out / "links.csv", LINK_FIELDS, links)
+    write_csv(args.out / "drugs.csv", DRUG_FIELDS, drugs)
+    write_html(args.out / "links.html", links, drugs)
+    print(f"{len(links)} trial links and {len(drugs)} drugs for {len(picked)} trials → {args.out}/links.html")
 
 
 if __name__ == "__main__":

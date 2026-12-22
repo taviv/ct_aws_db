@@ -1,10 +1,10 @@
 """
 Links from ClinicalTrials.gov trials to FDA, Health Canada and EU records.
 
-Two kinds of link, never mixed (`method`):
+Trial links (`method`):
   id        both records carry the same trial identifier (NCT, EudraCT, EU CT number)
   protocol  same sponsor protocol number, no shared registry identifier
-  name      the drug name matches an approved product; says nothing about this trial supporting the approval
+Approved products carry no trial identifier; they are linked through the drug, see drug_names.py.
 """
 
 import html
@@ -15,6 +15,7 @@ NCT = re.compile(r"NCT\d{8}")
 CTIS_FIRST_SERIAL = 500000  # EU CT numbers use serials from 500000; EudraCT numbers stay below
 DRUG_TYPES = {"DRUG", "BIOLOGICAL", "COMBINATION_PRODUCT"}
 MIN_NAME = 4
+DAILYMED_SEARCH = "https://dailymed.nlm.nih.gov/dailymed/search.cfm?query="
 MIN_PROTOCOL = 5
 
 _SALTS = (
@@ -90,17 +91,13 @@ def normalize_drug(name: str | None) -> str:
     return re.sub(r"[^a-z0-9]+", " ", s).strip()
 
 
-def drug_names(intervention: dict) -> set[str]:
-    """Every normalized name an intervention goes by, including the parts of a combination."""
-    out = set()
-    for raw in [intervention.get("name"), *intervention.get("otherNames", [])]:
-        if not raw or _NOT_A_DRUG.search(raw.lower()):
-            continue
-        brackets = re.findall(r"\(([^)]*)\)", raw)
-        for text in [raw, *brackets]:
-            out.add(normalize_drug(text))
-            out.update(normalize_drug(p) for p in _SPLIT.split(text.lower()))
-    return {n for n in out if len(n) >= MIN_NAME}
+def is_control(name: str | None) -> bool:
+    return bool(_NOT_A_DRUG.search((name or "").lower()))
+
+
+def split_combination(name: str) -> list[str]:
+    """The drugs listed in a name; brackets are dropped first."""
+    return [p for p in _SPLIT.split(re.sub(r"\([^)]*\)|\[[^\]]*\]", " ", name.lower())) if p.strip()]
 
 
 def tested_drugs(arms_module: dict) -> list[dict]:
@@ -122,33 +119,10 @@ def tested_drugs(arms_module: dict) -> list[dict]:
     return distinct or in_experimental
 
 
-def combination_size(intervention: dict) -> int:
-    """How many drugs the intervention's name lists, in or outside brackets (1 for a single drug)."""
-    name = (intervention.get("name") or "").lower()
-    texts = [re.sub(r"\([^)]*\)", " ", name), *re.findall(r"\(([^)]*)\)", name)]
-    return max(1, *(len({n for n in map(normalize_drug, _SPLIT.split(t)) if len(n) >= MIN_NAME}) for t in texts))
-
-
 def same_company(a: str | None, b: str | None) -> bool:
     """Whether two company names start with the same word."""
     x, y = (re.findall(r"[a-z0-9]+", (t or "").lower())[:1] for t in (a, b))
     return bool(x) and x == y
-
-
-def match_products(names: set[str], products: list[dict], sponsor: str | None = None) -> list[dict]:
-    """Products whose brand is one of `names` or whose ingredients are all in `names`, keeping only the
-    matches that cover the most ingredients (a combination beats each of its components). The trial sponsor's
-    own products come first, then the earliest approval."""
-    hits = []
-    for p in products:
-        ingredients = p["ingredients"]
-        if (ingredients and ingredients <= names) or p["brand"] in names:
-            hits.append(p)
-    most = max((len(p["ingredients"]) for p in hits), default=0)
-    return sorted(
-        (p for p in hits if len(p["ingredients"]) == most),
-        key=lambda p: (not same_company(p["holder"], sponsor), p["approved"]),
-    )
 
 
 def _product(regulator, product_id, brand, ingredients, approved, holder, url) -> dict:
@@ -156,8 +130,7 @@ def _product(regulator, product_id, brand, ingredients, approved, holder, url) -
         "regulator": regulator,
         "id": product_id,
         "name": brand,
-        "brand": normalize_drug(brand),
-        "ingredients": frozenset(n for n in map(normalize_drug, ingredients) if n),
+        "ingredient_names": [i.strip() for i in ingredients],
         "approved": approved,
         "holder": holder,
         "url": url,
@@ -198,8 +171,35 @@ def fda_products(drugsfda: list[dict]) -> list[dict]:
                         r.get("sponsor_name"),
                         url,
                     )
+                    | {"status": p.get("marketing_status")}
                 )
     return out
+
+
+def fda_listed_biologics(listings: list[dict], known: set[str]) -> list[dict]:
+    """Licensed biologics missing from Drugs@FDA (vaccines, blood products, cell and gene therapies), from the
+    NDC listing. It has no approval date or ingredients, so `approved` is the first marketing date."""
+    first = {}
+    for r in listings:
+        number, brand = r.get("application_number_or_citation") or "", r.get("proprietary_name")
+        started = r.get("marketing_start_date") or ""
+        if r.get("marketing_category") == "BLA" and number not in known and brand and len(started) == 8:
+            first[number, brand] = min(started, first.get((number, brand), started))
+    return [
+        _product("FDA", number, brand, [], f"{d[:4]}-{d[4:6]}-{d[6:]}", None, DAILYMED_SEARCH + number)
+        | {"date_is": "first marketed"}
+        for (number, brand), d in sorted(first.items())
+    ]
+
+
+def ema_national_substances(assessments: list[dict]) -> dict[str, str]:
+    """{active substance(s): procedure URL} assessed by EMA for medicines authorised country by country, i.e.
+    assessments that name no centrally authorised medicine."""
+    return {
+        r["active_substance"].lower(): r["psusa_url"]
+        for r in assessments
+        if r.get("active_substance") and not r.get("related_medicines")
+    }
 
 
 def ema_products(medicines: list[dict]) -> list[dict]:
