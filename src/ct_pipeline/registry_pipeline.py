@@ -644,7 +644,7 @@ def paper_row_deterministic(ps: dict, pubmed_search: Callable[[str], list[dict]]
     nct_id = ps["identificationModule"]["nctId"]
     articles = pubmed_search(f"{nct_id}[si] OR {nct_id}[tiab]")
     started = (ps.get("statusModule") or {}).get("startDateStruct", {}).get("date") or ""
-    results = pub.results_papers(nct_id, articles, set(), started)
+    results = pub.results_papers(nct_id, articles, {}, started)
     if not results:
         return {"check": "no results paper names this trial in PubMed"}
     a = results[0]

@@ -304,3 +304,25 @@ def test_s3_cached_bytes_and_fda_label_cache(tmp_path):
     fetcher = rp.make_fda_label_fetcher(store, tmp_path / "lbl")
     doc = fetcher("NDA215833")
     assert doc == {"openfda": {"application_number": ["NDA215833"]}}
+
+
+def test_paper_row_deterministic_indexed_nct():
+    ps = {
+        "identificationModule": {"nctId": "NCT01937247"},
+        "statusModule": {"startDateStruct": {"date": "2013-09-01"}},
+    }
+    articles = [
+        {
+            "pmid": "25555555",
+            "title": "Redesigned Operating Room Workflow",
+            "journal": "Anesth Analg",
+            "published": "2016-05-01",
+            "conclusion": "Parallel processing reduced turnover time.",
+            "cites": set(),
+            "indexed": {"NCT01937247"},
+            "types": {"Randomized Controlled Trial"},
+        }
+    ]
+    row = rp.paper_row_deterministic(ps, pubmed_search=lambda q: articles)
+    assert row["pmid"] == "25555555"
+    assert "indexed by PubMed" in row["check"]
