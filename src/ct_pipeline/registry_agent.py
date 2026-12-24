@@ -801,8 +801,7 @@ def validate_verification(raw: dict, allowed_ids: set[str], evidence_corpus: str
         a_status = "Possible"
     if direct_hit and "negative_trial" not in flags and a_status != "Verified":
         hit_app, hit_quote = direct_hit
-        if not us_id:
-            us_id = hit_app
+        us_id = hit_app
         a_quote = hit_quote
         a_quote_ok = True
         a_status = "Verified"
