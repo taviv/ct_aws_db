@@ -23,7 +23,7 @@ from datetime import datetime, timezone
 from ct_pipeline import llm
 from ct_pipeline import registries as reg
 
-PROMPT_VERSION = "v2"
+PROMPT_VERSION = "v3"
 MAX_TOOL_STEPS = 5
 FINAL_TOOL = "record_verification"
 
@@ -526,11 +526,12 @@ class ToolExecutor:
         q_low = q_clean.lower()
         tokens = set(re.findall(r"[a-z0-9]{3,}", f"{query} {sponsor} {drug}".lower()))
         norm_q = reg.normalize_protocol(query)
+        q_variants = reg.protocol_variants(query)
         scored = []
         for r in self.hc_rows:
             cid = str(r.get("Control number") or "").strip()
             reg_url = str(r.get("Registry URL") or "").lower()
-            proto_norm = reg.normalize_protocol(r.get("Protocol number"))
+            proto_variants = reg.protocol_variants(r.get("Protocol number"))
             blob = " ".join(
                 str(r.get(k) or "")
                 for k in (
@@ -548,7 +549,9 @@ class ToolExecutor:
                 score += 10
             if q_low and q_low.startswith("nct") and q_low in reg_url:
                 score += 10
-            if norm_q and len(norm_q) >= 4 and norm_q in proto_norm:
+            if q_variants and (q_variants & proto_variants):
+                score += 8
+            elif norm_q and len(norm_q) >= 4 and norm_q in reg.normalize_protocol(r.get("Protocol number")):
                 score += 6
             if sponsor and sponsor.lower().split()[0] in (r.get("Sponsor") or "").lower():
                 score += 2
@@ -735,6 +738,11 @@ def validate_verification(raw: dict, allowed_ids: set[str], evidence_corpus: str
         flags.append("shared_paper")
     if "negative_trial" in flags and a_status == "Possible":
         notes.append("regulatory_approval: downgraded Possible -> Unverified (negative_trial)")
+        a_status = "Unverified"
+    if not pmid and a_status == "Possible":
+        if "missing_evidence" not in flags:
+            flags.append("missing_evidence")
+        notes.append("regulatory_approval: downgraded Possible -> Unverified (missing_evidence)")
         a_status = "Unverified"
 
     approval_res = {

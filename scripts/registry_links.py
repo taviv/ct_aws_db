@@ -252,9 +252,11 @@ def link_trial(ps: dict, data: dict) -> list[dict]:
             }
         )
 
+    sponsor = (ps.get("sponsorCollaboratorsModule") or {}).get("leadSponsor", {}).get("name")
     protocols = [ident.get("orgStudyIdInfo", {}).get("id")] + [s.get("id") for s in ident.get("secondaryIdInfos", [])]
-    for r, method in reg.health_canada_links({"nct_id": nct_id, "protocols": protocols}, *data["hc"]):
-        same = reg.normalize_protocol(r["Protocol number"]) in {reg.normalize_protocol(p) for p in protocols}
+    study_proto_keys = {k for p in protocols for k in reg.protocol_variants(p)}
+    for r, method in reg.health_canada_links({"nct_id": nct_id, "protocols": protocols}, *data["hc"], sponsor=sponsor):
+        same = bool(reg.protocol_variants(r["Protocol number"]) & study_proto_keys)
         rows.append(
             {
                 "source": "Health Canada: trial portal",

@@ -350,3 +350,30 @@ def test_validate_verification_sets_shared_paper_deterministically():
     res = agent.validate_verification(raw, {"42981569"}, corpus)
     assert res["results_paper"]["shared_paper"] is True
     assert "shared_paper" in res["regulatory_approval"]["flags"]
+
+
+def test_validate_verification_downgrades_possible_when_no_paper():
+    raw = {
+        "eu_registry": {"status": "Unverified", "record_id": "", "evidence_quote": "", "reason": ""},
+        "canada_registry": {"status": "Unverified", "record_id": "", "evidence_quote": "", "reason": ""},
+        "results_paper": {
+            "status": "Unverified",
+            "pmid": "",
+            "met_primary_endpoint": "none",
+            "shared_paper": False,
+            "evidence_quote": "",
+            "reason": "no paper",
+        },
+        "regulatory_approval": {
+            "status": "Possible",
+            "us_record_id": "",
+            "eu_record_id": "",
+            "ca_record_id": "",
+            "evidence_quote": "",
+            "reason": "guessed",
+            "flags": [],
+        },
+    }
+    res = agent.validate_verification(raw, set(), "")
+    assert res["regulatory_approval"]["status"] == "Unverified"
+    assert "missing_evidence" in res["regulatory_approval"]["flags"]

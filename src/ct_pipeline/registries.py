@@ -70,16 +70,35 @@ def normalize_protocol(text: str | None) -> str:
     return re.sub(r"[^A-Z0-9]", "", (text or "").upper())
 
 
-def health_canada_links(study_ids: dict, by_nct: dict, by_protocol: dict) -> list[tuple[dict, str]]:
-    """(portal row, method) pairs: rows naming this NCT, else rows without any NCT sharing the protocol number."""
+def protocol_variants(text: str | None) -> set[str]:
+    """Normalized protocol code plus base code with trailing version/amendment suffix stripped."""
+    raw = (text or "").strip().upper()
+    norm = normalize_protocol(raw)
+    if len(norm) < MIN_PROTOCOL:
+        return set()
+    out = {norm}
+    stripped = re.sub(r"(?:[-_/\s]+(?:V\d+|AM\d+|A\d+|REV\d+|\d{1,2}))+$", "", raw)
+    base = normalize_protocol(stripped)
+    if len(base) >= MIN_PROTOCOL:
+        out.add(base)
+    return out
+
+
+def health_canada_links(
+    study_ids: dict, by_nct: dict, by_protocol: dict, sponsor: str | None = None
+) -> list[tuple[dict, str]]:
+    """(portal row, method) pairs: rows naming this NCT, else rows sharing a sponsor protocol code.
+    Short or numeric-only protocol codes require a matching sponsor to avoid cross-company collisions."""
     rows = by_nct.get(study_ids["nct_id"], [])
     if rows:
         return [(r, "id") for r in rows]
     found = {}
     for p in study_ids["protocols"]:
-        key = normalize_protocol(p)
-        if len(key) >= MIN_PROTOCOL:
+        for key in protocol_variants(p):
+            strict = key.isdigit() or len(key) < 7
             for r in by_protocol.get(key, []):
+                if strict and sponsor and not same_company(r.get("Sponsor"), sponsor):
+                    continue
                 found[r["Control number"]] = r
     return [(r, "protocol") for r in found.values()]
 
@@ -91,7 +110,8 @@ def index_health_canada(rows: list[dict]) -> tuple[dict, dict]:
         for n in ids:
             by_nct.setdefault(n, []).append(r)
         if not ids:
-            by_protocol.setdefault(normalize_protocol(r.get("Protocol number")), []).append(r)
+            for key in protocol_variants(r.get("Protocol number")):
+                by_protocol.setdefault(key, []).append(r)
     return by_nct, by_protocol
 
 

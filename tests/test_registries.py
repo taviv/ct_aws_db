@@ -171,3 +171,36 @@ def test_canada_trial_use_needs_the_trials_condition():
     use = reg.canada_trial_use([{"approved": "2010-01-01"}], uses, ["Asthma"], "2020-01")
     assert use == "possible: 2022-01-01, New indication: treatment of asthma; 2022-03-01, use not stated"
     assert reg.canada_trial_use([{"approved": "2010-01-01"}], uses[:2], ["Migraine"], "2020-01") == ""
+
+
+def test_health_canada_protocol_variants_and_short_code_sponsor_guard():
+    rows = [
+        {
+            "Control number": "101",
+            "Protocol number": "ADCT-402-311-01",
+            "Registry URL": "",
+            "Sponsor": "ADC THERAPEUTICS SA",
+        },
+        {
+            "Control number": "102",
+            "Protocol number": "16677",
+            "Registry URL": "",
+            "Sponsor": "Eli Lilly Canada Inc.",
+        },
+    ]
+    by_nct, by_protocol = reg.index_health_canada(rows)
+    # Protocol version/amendment suffix stripped
+    hit = reg.health_canada_links(
+        {"nct_id": "NCT04384484", "protocols": ["ADCT-402-311"]}, by_nct, by_protocol, sponsor="ADC Therapeutics"
+    )
+    assert [(r["Control number"], m) for r, m in hit] == [("101", "protocol")]
+
+    # Short numeric protocol code requires matching sponsor
+    same = reg.health_canada_links(
+        {"nct_id": "NCT03616964", "protocols": ["16677"]}, by_nct, by_protocol, sponsor="Eli Lilly and Company"
+    )
+    other = reg.health_canada_links(
+        {"nct_id": "NCT00000001", "protocols": ["16677"]}, by_nct, by_protocol, sponsor="Pfizer Inc."
+    )
+    assert [(r["Control number"], m) for r, m in same] == [("102", "protocol")]
+    assert other == []
