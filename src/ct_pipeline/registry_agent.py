@@ -806,8 +806,8 @@ def validate_verification(raw: dict, allowed_ids: set[str], evidence_corpus: str
         a_quote_ok = True
         a_status = "Verified"
         notes.append(f"regulatory_approval: anchored Verified from direct FDA label NCT citation ({hit_app})")
-    if "negative_trial" in flags and a_status == "Possible":
-        notes.append("regulatory_approval: downgraded Possible -> Unverified (negative_trial)")
+    if "negative_trial" in flags and a_status in ("Verified", "Possible"):
+        notes.append(f"regulatory_approval: downgraded {a_status} -> Unverified (negative_trial)")
         a_status = "Unverified"
     if not pmid and a_status == "Possible":
         if "missing_evidence" not in flags:

@@ -503,3 +503,37 @@ def test_validate_verification_clamps_empty_registry_id_and_empty_product_possib
     assert res["eu_registry"]["status"] == "Unverified"
     assert res["canada_registry"]["status"] == "Unverified"
     assert res["regulatory_approval"]["status"] == "Unverified"
+
+
+def test_validate_verification_negative_trial_downgrades_verified_and_direct_hit_sets_app():
+    corpus = "FDA Label BLA761121 (POLIVY):\n  [match 'NCT03274492']: POLARIX (NCT03274492) was a randomized trial."
+    raw_neg = {
+        "results_paper": {
+            "status": "Verified",
+            "pmid": "11111111",
+            "met_primary_endpoint": "no",
+            "shared_paper": False,
+        },
+        "regulatory_approval": {
+            "status": "Verified",
+            "us_record_id": "BLA761121",
+            "evidence_quote": "POLARIX (NCT03274492) was a randomized trial.",
+            "flags": ["negative_trial"],
+        },
+    }
+    res_neg = agent.validate_verification(raw_neg, {"NCT03274492", "BLA761121", "11111111"}, corpus)
+    assert res_neg["regulatory_approval"]["status"] == "Unverified"
+
+    raw_wrong_app = {
+        "results_paper": {"status": "Verified", "pmid": "11111111", "met_primary_endpoint": "yes"},
+        "regulatory_approval": {
+            "status": "Possible",
+            "us_record_id": "NDA000001",
+            "evidence_quote": "",
+            "flags": [],
+        },
+    }
+    res_hit = agent.validate_verification(raw_wrong_app, {"NCT03274492", "BLA761121", "NDA000001", "11111111"}, corpus)
+    assert res_hit["regulatory_approval"]["status"] == "Verified"
+    assert res_hit["regulatory_approval"]["us_record_id"] == "BLA761121"
+
