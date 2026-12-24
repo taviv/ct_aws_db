@@ -166,8 +166,8 @@ def load_study_ps_map(con, nct_ids: list[str], secondary_ids_by_nct: dict[str, l
         """
         SELECT s.nct_id, s.brief_title, s.official_title, s.acronym, s.org_study_id,
                s.overall_status, s.start_date, s.primary_completion_date, s.completion_date,
-               s.phases, s.enrollment_count, s.lead_sponsor_name, s.lead_sponsor_class,
-               s.has_results, t.brief_summary
+               s.last_update_post_date, s.phases, s.enrollment_count, s.lead_sponsor_name,
+               s.lead_sponsor_class, s.has_results, t.brief_summary
         FROM studies s
         LEFT JOIN study_text t USING (nct_id)
         WHERE s.nct_id IN (SELECT unnest(?::VARCHAR[]))
@@ -202,6 +202,7 @@ def load_study_ps_map(con, nct_ids: list[str], secondary_ids_by_nct: dict[str, l
         start_dt,
         prim_dt,
         comp_dt,
+        last_upd_dt,
         phases,
         enroll,
         sponsor,
@@ -223,6 +224,7 @@ def load_study_ps_map(con, nct_ids: list[str], secondary_ids_by_nct: dict[str, l
                 "startDateStruct": {"date": str(start_dt)} if start_dt else {},
                 "primaryCompletionDateStruct": {"date": str(prim_dt)} if prim_dt else {},
                 "completionDateStruct": {"date": str(comp_dt)} if comp_dt else {},
+                "lastUpdatePostDateStruct": {"date": str(last_upd_dt)} if last_upd_dt else {},
             },
             "designModule": {
                 "phases": list(phases or []),
@@ -774,11 +776,31 @@ def deterministic_verification(ps: dict, links: list[dict], drugs: list[dict], p
 # ---------------------------------------------------------------- resumable cloud/CLI pass
 
 
-def _cached_entry_valid(entry: dict | None, model_id: str) -> bool:
+def _cached_entry_valid(
+    entry: dict | None,
+    model_id: str,
+    ps: dict | None = None,
+    include_all: bool = False,
+) -> bool:
     if not entry or entry.get("prompt") != agent.PROMPT_VERSION:
         return False
     if entry.get("verified_by") == "bedrock" and entry.get("model") != model_id:
         return False
+    if include_all and entry.get("verified_by") != "bedrock":
+        return False
+    if ps:
+        sm = ps.get("statusModule") or {}
+        cur_upd = (sm.get("lastUpdatePostDateStruct") or {}).get("date") or ""
+        cur_status = (sm.get("overallStatus") or "").upper()
+        if entry.get("last_update") and cur_upd and entry["last_update"] != cur_upd:
+            return False
+        if (
+            entry.get("verified_by") == "deterministic"
+            and cur_status == "COMPLETED"
+            and entry.get("overall_status")
+            and entry["overall_status"] != "COMPLETED"
+        ):
+            return False
     return True
 
 
@@ -812,7 +834,11 @@ def run_registry_pass(
         con.close()
 
     cache: dict[str, dict] = store.get_json(REGISTRY_CACHE_KEY) or {}
-    todo = [n for n in nct_ids if not _cached_entry_valid(cache.get(n), model_id)]
+    todo = [
+        n
+        for n in nct_ids
+        if not _cached_entry_valid(cache.get(n), model_id, ps=ps_map.get(n), include_all=include_all)
+    ]
     cached_count = len(nct_ids) - len(todo)
 
     info = {
@@ -889,6 +915,9 @@ def run_registry_pass(
                     "cost_usd": 0.0,
                 }
                 info["deterministic_only"] += 1
+            sm = ps.get("statusModule") or {}
+            entry["overall_status"] = (sm.get("overallStatus") or "").upper()
+            entry["last_update"] = (sm.get("lastUpdatePostDateStruct") or {}).get("date") or ""
             cache[nct] = entry
             info["processed"] += 1
             since_save += 1
