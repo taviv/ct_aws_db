@@ -104,7 +104,7 @@ def test_validate_verification_guardrails():
     # 1. Valid verified claim passes untouched
     good = {
         "eu_registry": {"status": "Unverified", "record_id": "", "evidence_quote": "", "reason": "none"},
-        "canada_registry": {"status": "Probable", "record_id": "249517", "evidence_quote": "", "reason": "matches"},
+        "canada_registry": {"status": "Possible", "record_id": "249517", "evidence_quote": "", "reason": "matches"},
         "results_paper": {
             "status": "Unverified",
             "pmid": "",
@@ -283,13 +283,13 @@ def test_score_against_gold():
             "result": {
                 "regulatory_approval": {"status": "Verified"},
                 "eu_registry": {"status": "Unverified"},
-                "canada_registry": {"status": "Probable"},
+                "canada_registry": {"status": "Possible"},
                 "guardrail_notes": [],
             },
         }
     }
     gold = [
-        {"nct_id": "NCT04689828", "drug": "Pluvicto", "approval": "Verified", "eu": "Unverified", "canada": "Probable"}
+        {"nct_id": "NCT04689828", "drug": "Pluvicto", "approval": "Verified", "eu": "Unverified", "canada": "Possible"}
     ]
     score = agent.score_against_gold(results, gold)
     assert score["totals"] == {"approval": [1, 1], "eu": [1, 1], "canada": [1, 1]}
@@ -408,5 +408,98 @@ def test_validate_verification_clamps_unchecked_eudract_to_probable():
     }
     # Evidence corpus has "Protocol number matches" (e.g. from HC), NOT the EudraCT ID itself
     res = agent.validate_verification(raw, {"2018-005030-38"}, "Health Canada: Protocol number matches")
-    assert res["eu_registry"]["status"] == "Probable"
+    assert res["eu_registry"]["status"] == "Possible"
     assert any("unchecked_eudract" in n for n in res["guardrail_notes"])
+
+
+def test_validate_verification_rejects_generic_indication_quote():
+    corpus = (
+        "FDA Label BLA125387 (EYLEA, effective 20240101)\n"
+        "Indications and Usage: EYLEA is indicated for the treatment of Diabetic Macular Edema (DME).\n"
+        "Clinical Studies (no query match; opening excerpt): VIVID and VISTA were randomized trials."
+    )
+    raw = {
+        "eu_registry": {"status": "Unverified", "record_id": "", "evidence_quote": "", "reason": ""},
+        "canada_registry": {"status": "Unverified", "record_id": "", "evidence_quote": "", "reason": ""},
+        "results_paper": {
+            "status": "Verified",
+            "pmid": "35412227",
+            "met_primary_endpoint": "yes",
+            "shared_paper": False,
+            "evidence_quote": "",
+            "reason": "",
+        },
+        "regulatory_approval": {
+            "status": "Verified",
+            "us_record_id": "BLA125387",
+            "eu_record_id": "",
+            "ca_record_id": "",
+            "evidence_quote": "EYLEA is indicated for the treatment of Diabetic Macular Edema (DME).",
+            "reason": "generic indication",
+            "flags": [],
+        },
+    }
+    res = agent.validate_verification(raw, {"NCT02818998", "BLA125387", "35412227"}, corpus)
+    assert res["regulatory_approval"]["status"] == "Possible"
+    assert any("generic_indication_quote" in n for n in res["guardrail_notes"])
+
+
+def test_validate_verification_anchors_direct_fda_label_nct_citation():
+    corpus = (
+        "FDA Label BLA761121 (POLIVY, effective 20240101)\n"
+        "Clinical Studies excerpts:\n"
+        "[match 'NCT03274492']: ...The efficacy of POLIVY was evaluated in POLARIX (NCT03274492), a randomized trial..."
+    )
+    raw = {
+        "eu_registry": {"status": "Unverified", "record_id": "", "evidence_quote": "", "reason": ""},
+        "canada_registry": {"status": "Unverified", "record_id": "", "evidence_quote": "", "reason": ""},
+        "results_paper": {
+            "status": "Verified",
+            "pmid": "34904799",
+            "met_primary_endpoint": "yes",
+            "shared_paper": False,
+            "evidence_quote": "",
+            "reason": "",
+        },
+        "regulatory_approval": {
+            "status": "Verified",
+            "us_record_id": "BLA761121",
+            "eu_record_id": "",
+            "ca_record_id": "",
+            "evidence_quote": "The model paraphrased instead of copying verbatim",
+            "reason": "explicitly cites trial",
+            "flags": [],
+        },
+    }
+    res = agent.validate_verification(raw, {"NCT03274492", "BLA761121", "34904799"}, corpus)
+    assert res["regulatory_approval"]["status"] == "Verified"
+    assert "NCT03274492" in res["regulatory_approval"]["evidence_quote"]
+    assert res["regulatory_approval"]["quote_found"] is True
+
+
+def test_validate_verification_clamps_empty_registry_id_and_empty_product_possible():
+    raw = {
+        "eu_registry": {"status": "Possible", "record_id": "", "evidence_quote": "", "reason": "none"},
+        "canada_registry": {"status": "Possible", "record_id": "", "evidence_quote": "", "reason": "none"},
+        "results_paper": {
+            "status": "Verified",
+            "pmid": "37224196",
+            "met_primary_endpoint": "yes",
+            "shared_paper": False,
+            "evidence_quote": "",
+            "reason": "",
+        },
+        "regulatory_approval": {
+            "status": "Possible",
+            "us_record_id": "",
+            "eu_record_id": "",
+            "ca_record_id": "",
+            "evidence_quote": "",
+            "reason": "no matched product",
+            "flags": [],
+        },
+    }
+    res = agent.validate_verification(raw, {"37224196"}, "")
+    assert res["eu_registry"]["status"] == "Unverified"
+    assert res["canada_registry"]["status"] == "Unverified"
+    assert res["regulatory_approval"]["status"] == "Unverified"

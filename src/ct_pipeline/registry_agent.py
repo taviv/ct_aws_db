@@ -23,12 +23,13 @@ from datetime import datetime, timezone
 from ct_pipeline import llm
 from ct_pipeline import registries as reg
 
-PROMPT_VERSION = "v3"
+PROMPT_VERSION = "v4"
 MAX_TOOL_STEPS = 5
 FINAL_TOOL = "record_verification"
 
-REGISTRY_STATUSES = ("Verified", "Probable", "Unverified")
-APPROVAL_STATUSES = ("Verified", "Possible", "Unverified")
+LINK_STATUSES = ("Verified", "Possible", "Unverified")
+REGISTRY_STATUSES = LINK_STATUSES
+APPROVAL_STATUSES = LINK_STATUSES
 ENDPOINT_STATUSES = ("yes", "no", "unclear", "none")
 
 # Rough on-demand USD per 1M tokens (input, output) for cost reporting; actual billing is AWS's.
@@ -72,7 +73,7 @@ Core rules (strict):
    - "Verified": a retrieved EU CTIS or Health Canada portal record matches this trial on BOTH identifier
      (NCT, EU CT number, or protocol ID) AND trial substance (title, sponsor, drug), with a verbatim quote
      from THAT region's retrieved record.
-   - "Probable": a retrieved candidate record aligns strongly on protocol/title/sponsor/drug without full
+   - "Possible": a retrieved candidate record aligns strongly on protocol/title/sponsor/drug without full
      cross-confirmation, OR an EU EudraCT number is declared on CT.gov (`EUDRACT_NUMBER`) where automated
      EU CTR retrieval is unavailable.
    - "Unverified": no matching record was retrieved for that region, or the record does not match this trial.
@@ -115,7 +116,7 @@ TOOLS = [
         "toolSpec": {
             "name": "search_ctis",
             "description": (
-                "Fetch a specific EU CTIS record by EU CT number (e.g. '2023-507772-50-00') or search CTIS "
+                "Fetch a specific EU CTIS record by EU CT number (from the dossier) or search CTIS "
                 "public trials by NCT number, acronym, protocol code, or drug + sponsor."
             ),
             "inputSchema": {
@@ -133,18 +134,21 @@ TOOLS = [
         "toolSpec": {
             "name": "search_fda_label",
             "description": (
-                "Fetch the openFDA drug label for an FDA application number (e.g. 'NDA215833', 'BLA125643') "
-                "and return indications_and_usage plus clinical_studies excerpts matching query terms "
-                "(NCT ID, trial acronym, protocol number, or enrollment count)."
+                "Fetch the openFDA drug label for a matched FDA NDA/BLA number listed in the dossier "
+                "(only call when the dossier has a US/FDA application number) and return indications_and_usage "
+                "plus clinical_studies excerpts matching query terms (NCT ID, acronym, or protocol number)."
             ),
             "inputSchema": {
                 "json": {
                     "type": "object",
                     "properties": {
-                        "application_number": {"type": "string", "description": "FDA NDA or BLA number"},
+                        "application_number": {
+                            "type": "string",
+                            "description": "FDA NDA or BLA number from the dossier's matched products",
+                        },
                         "query": {
                             "type": "string",
-                            "description": "Terms to search inside clinical_studies (e.g. 'PSMAfore NCT04689828')",
+                            "description": "Terms to search inside clinical_studies (NCT ID, acronym, or protocol ID)",
                         },
                     },
                     "required": ["application_number"],
@@ -181,7 +185,7 @@ TOOLS = [
                 "json": {
                     "type": "object",
                     "properties": {
-                        "query": {"type": "string", "description": "PubMed search query (e.g. 'PSMAfore lutetium')"},
+                        "query": {"type": "string", "description": "PubMed search query (trial acronym and drug name)"},
                     },
                     "required": ["query"],
                 }
@@ -669,6 +673,43 @@ def _clean_id(val: str | None, allowed_ids: set[str], notes: list[str], field: s
     return ""
 
 
+def _direct_nct_label_citation(evidence_corpus: str, allowed_ids: set[str]) -> tuple[str, str] | None:
+    """If an FDA label excerpt in `evidence_corpus` has an exact `[match 'NCT...']` hit,
+    return `(application_number, verbatim_snippet)`."""
+    ncts = [i for i in allowed_ids if re.fullmatch(r"NCT\d{8}", i)]
+    if not ncts or "FDA Label " not in evidence_corpus:
+        return None
+    for block in evidence_corpus.split("FDA Label ")[1:]:
+        app_m = re.match(r"((?:NDA|BLA)\d+)", block)
+        if not app_m:
+            continue
+        app_id = app_m.group(1)
+        for nct in ncts:
+            hit_m = re.search(rf"\[match '{re.escape(nct)}'\]:\s*([^\n]+)", block, re.I)
+            if hit_m:
+                raw_line = hit_m.group(1).strip().strip(".")
+                pos = raw_line.lower().find(nct.lower())
+                start = max(0, pos - 90)
+                end = min(len(raw_line), pos + 130)
+                return app_id, raw_line[start:end].strip()
+    return None
+
+
+def _quote_cites_trial(quote: str, evidence_corpus: str, allowed_ids: set[str]) -> bool:
+    """Reject generic FDA Indications quotes when the label had no trial-identifier match."""
+    if "FDA Label " not in evidence_corpus:
+        return True
+    ncts = [i for i in allowed_ids if re.fullmatch(r"NCT\d{8}", i)]
+    if any(n.lower() in quote.lower() for n in ncts):
+        return True
+    matched_lines = re.findall(r"\[match '[^']+'\]:\s*[^\n]+", evidence_corpus)
+    if matched_lines:
+        return llm.evidence_found(quote, "\n".join(matched_lines))
+    if "no query match; opening excerpt" in evidence_corpus:
+        return False
+    return True
+
+
 def validate_verification(raw: dict, allowed_ids: set[str], evidence_corpus: str) -> dict:
     """Deterministic post-validation guardrails: ID grounding, verbatim quote checks, and negative-trial gating."""
     notes: list[str] = []
@@ -676,21 +717,22 @@ def validate_verification(raw: dict, allowed_ids: set[str], evidence_corpus: str
 
     def check_registry(block_name: str) -> dict:
         b = raw.get(block_name) or {}
-        status = b.get("status") if b.get("status") in REGISTRY_STATUSES else "Unverified"
+        status = b.get("status") if b.get("status") in LINK_STATUSES else "Unverified"
         rid = _clean_id(b.get("record_id"), allowed_ids, notes, f"{block_name}.record_id")
         quote = str(b.get("evidence_quote") or "").strip()
         reason = str(b.get("reason") or "").strip()
-        if b.get("record_id") and not rid and status == "Verified":
+        if not rid and status != "Unverified":
+            notes.append(f"{block_name}: downgraded {status} -> Unverified (no id)")
             status = "Unverified"
         quote_ok = len(quote) >= 8 and llm.evidence_found(quote, evidence_corpus)
-        if status == "Verified" and (not rid or not quote_ok):
-            notes.append(f"{block_name}: downgraded Verified -> Probable ({'no id' if not rid else 'quote_not_found'})")
-            status = "Probable" if rid else "Unverified"
+        if status == "Verified" and not quote_ok:
+            notes.append(f"{block_name}: downgraded Verified -> Possible (quote_not_found)")
+            status = "Possible"
         if block_name == "eu_registry" and status == "Verified" and rid:
             m = reg.EU_NUMBER.search(rid)
             if m and int(m[2]) < reg.CTIS_FIRST_SERIAL and rid not in evidence_corpus:
-                notes.append("eu_registry: downgraded Verified -> Probable (unchecked_eudract)")
-                status = "Probable"
+                notes.append("eu_registry: downgraded Verified -> Possible (unchecked_eudract)")
+                status = "Possible"
         return {
             "status": status,
             "record_id": rid,
@@ -703,12 +745,12 @@ def validate_verification(raw: dict, allowed_ids: set[str], evidence_corpus: str
     ca_reg = check_registry("canada_registry")
 
     pb = raw.get("results_paper") or {}
-    p_status = pb.get("status") if pb.get("status") in REGISTRY_STATUSES else "Unverified"
+    p_status = pb.get("status") if pb.get("status") in LINK_STATUSES else "Unverified"
     pmid = _clean_id(pb.get("pmid"), allowed_ids, notes, "results_paper.pmid")
     met = pb.get("met_primary_endpoint") if pb.get("met_primary_endpoint") in ENDPOINT_STATUSES else "unclear"
     p_quote = str(pb.get("evidence_quote") or "").strip()
     p_quote_ok = len(p_quote) >= 8 and llm.evidence_found(p_quote, evidence_corpus)
-    if p_status == "Verified" and not pmid:
+    if p_status != "Unverified" and not pmid:
         p_status = "Unverified"
     shared_detected = bool(re.search(r"also reports NCT\d{8}", evidence_corpus))
     shared_paper = bool(pb.get("shared_paper")) or shared_detected
@@ -723,7 +765,7 @@ def validate_verification(raw: dict, allowed_ids: set[str], evidence_corpus: str
     }
 
     ab = raw.get("regulatory_approval") or {}
-    a_status = ab.get("status") if ab.get("status") in APPROVAL_STATUSES else "Unverified"
+    a_status = ab.get("status") if ab.get("status") in LINK_STATUSES else "Unverified"
     us_id = _clean_id(ab.get("us_record_id"), allowed_ids, notes, "regulatory_approval.us_record_id")
     eu_id = _clean_id(ab.get("eu_record_id"), allowed_ids, notes, "regulatory_approval.eu_record_id")
     ca_id = _clean_id(ab.get("ca_record_id"), allowed_ids, notes, "regulatory_approval.ca_record_id")
@@ -731,16 +773,29 @@ def validate_verification(raw: dict, allowed_ids: set[str], evidence_corpus: str
     a_quote_ok = len(a_quote) >= 8 and llm.evidence_found(a_quote, evidence_corpus)
     flags = [str(f) for f in (ab.get("flags") or []) if isinstance(f, str)]
 
-    if a_status == "Verified" and not a_quote_ok:
-        notes.append("regulatory_approval: downgraded Verified -> Possible (quote_not_found)")
-        a_status = "Possible"
-    if a_status == "Verified" and not (us_id or eu_id or ca_id):
-        notes.append("regulatory_approval: downgraded Verified -> Possible (no grounded product id)")
-        a_status = "Possible"
     if met == "no" and "negative_trial" not in flags:
         flags.append("negative_trial")
     if shared_paper and "shared_paper" not in flags:
         flags.append("shared_paper")
+
+    direct_hit = _direct_nct_label_citation(evidence_corpus, allowed_ids)
+    if a_status == "Verified" and not a_quote_ok:
+        notes.append("regulatory_approval: downgraded Verified -> Possible (quote_not_found)")
+        a_status = "Possible"
+    if a_status == "Verified" and not _quote_cites_trial(a_quote, evidence_corpus, allowed_ids):
+        notes.append("regulatory_approval: downgraded Verified -> Possible (generic_indication_quote)")
+        a_status = "Possible"
+    if a_status == "Verified" and not (us_id or eu_id or ca_id):
+        notes.append("regulatory_approval: downgraded Verified -> Possible (no grounded product id)")
+        a_status = "Possible"
+    if direct_hit and "negative_trial" not in flags and a_status != "Verified":
+        hit_app, hit_quote = direct_hit
+        if not us_id:
+            us_id = hit_app
+        a_quote = hit_quote
+        a_quote_ok = True
+        a_status = "Verified"
+        notes.append(f"regulatory_approval: anchored Verified from direct FDA label NCT citation ({hit_app})")
     if "negative_trial" in flags and a_status == "Possible":
         notes.append("regulatory_approval: downgraded Possible -> Unverified (negative_trial)")
         a_status = "Unverified"
@@ -748,6 +803,9 @@ def validate_verification(raw: dict, allowed_ids: set[str], evidence_corpus: str
         if "missing_evidence" not in flags:
             flags.append("missing_evidence")
         notes.append("regulatory_approval: downgraded Possible -> Unverified (missing_evidence)")
+        a_status = "Unverified"
+    if a_status == "Possible" and not (us_id or eu_id or ca_id):
+        notes.append("regulatory_approval: downgraded Possible -> Unverified (no grounded product id)")
         a_status = "Unverified"
 
     approval_res = {
