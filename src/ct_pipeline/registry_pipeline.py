@@ -1038,3 +1038,31 @@ def publish_registry_tables(con, cache_entries: dict[str, dict], out_dir: Path) 
         "study_approval_links": _write_table(con, "study_approval_links", app_rows, out_dir),
         "study_drug_products": _write_table(con, "study_drug_products", drug_rows_out, out_dir),
     }
+
+
+def enrich_studies_generic_names(con, out_dir: Path) -> None:
+    """Add or refresh `generic_names` ('; '-joined distinct generic drug names) on `studies/data.parquet`."""
+    studies_p = out_dir / "studies" / "data.parquet"
+    drugs_p = out_dir / "study_drug_products" / "data.parquet"
+    if not studies_p.exists() or not drugs_p.exists():
+        return
+    cols = [r[0] for r in con.execute(f"DESCRIBE SELECT * FROM read_parquet({_q(studies_p)})").fetchall()]
+    base = "s.* EXCLUDE (generic_names)" if "generic_names" in cols else "s.*"
+    tmp_p = out_dir / "studies" / "data.tmp.parquet"
+    con.execute(f"""
+        COPY (
+            WITH agg AS (
+                SELECT
+                    nct_id,
+                    string_agg(DISTINCT generic_name, '; ' ORDER BY generic_name) AS generic_names
+                FROM read_parquet({_q(drugs_p)})
+                WHERE generic_name IS NOT NULL AND trim(generic_name) <> ''
+                GROUP BY nct_id
+            )
+            SELECT {base}, agg.generic_names
+            FROM read_parquet({_q(studies_p)}) s
+            LEFT JOIN agg USING (nct_id)
+            ORDER BY s.nct_id
+        ) TO {_q(tmp_p)} (FORMAT parquet, COMPRESSION zstd)
+    """)
+    tmp_p.replace(studies_p)

@@ -125,7 +125,20 @@ def _fake_sources():
     ]
     from ct_pipeline import registries as reg
 
-    names = DrugNames([], [])
+    substances = [
+        {
+            "unii": "AAA617UNII",
+            "name": "lutetium lu 177 vipivotide tetraxetan",
+            "names": [["lutetium lu 177 vipivotide tetraxetan", "cn"], ["AAA617", "cd"]],
+            "moiety": "AAA617UNII",
+            "known": True,
+            "class": "chemical",
+            "protein_type": "",
+            "fda_class": "",
+            "targets": [],
+        }
+    ]
+    names = DrugNames(substances, [])
     return {
         "hc_rows": hc_rows,
         "hc": reg.index_health_canada(hc_rows),
@@ -260,8 +273,17 @@ def test_run_registry_pass_and_publish_parquet_tables(tmp_path):
 
         drug_cnt = con.execute(f"SELECT count(*) FROM read_parquet('{drug_p}')").fetchone()[0]
         assert drug_cnt >= 2
+
+        studies_p = tmp_path / "data" / current["tables"]["studies"]
+        gn_rows = dict(con.execute(f"SELECT nct_id, generic_names FROM read_parquet('{studies_p}')").fetchall())
+        assert gn_rows["NCT04689828"] == "lutetium lu 177 vipivotide tetraxetan"
+        assert gn_rows["NCT09999999"] is None
+        assert gn_rows["NCT01111111"] is None
     finally:
         con.close()
+
+    # Re-recoding an already-enriched snapshot refreshes generic_names cleanly without duplicate columns
+    build.recode_snapshot(settings, store, None)
 
 
 def test_s3_cached_bytes_and_fda_label_cache(tmp_path):
