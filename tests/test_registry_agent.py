@@ -377,3 +377,36 @@ def test_validate_verification_downgrades_possible_when_no_paper():
     res = agent.validate_verification(raw, set(), "")
     assert res["regulatory_approval"]["status"] == "Unverified"
     assert "missing_evidence" in res["regulatory_approval"]["flags"]
+
+
+def test_validate_verification_clamps_unchecked_eudract_to_probable():
+    raw = {
+        "eu_registry": {
+            "status": "Verified",
+            "record_id": "2018-005030-38",
+            "evidence_quote": "Protocol number matches",
+            "reason": "claimed verified",
+        },
+        "canada_registry": {"status": "Unverified", "record_id": "", "evidence_quote": "", "reason": ""},
+        "results_paper": {
+            "status": "Unverified",
+            "pmid": "",
+            "met_primary_endpoint": "none",
+            "shared_paper": False,
+            "evidence_quote": "",
+            "reason": "",
+        },
+        "regulatory_approval": {
+            "status": "Unverified",
+            "us_record_id": "",
+            "eu_record_id": "",
+            "ca_record_id": "",
+            "evidence_quote": "",
+            "reason": "",
+            "flags": [],
+        },
+    }
+    # Evidence corpus has "Protocol number matches" (e.g. from HC), NOT the EudraCT ID itself
+    res = agent.validate_verification(raw, {"2018-005030-38"}, "Health Canada: Protocol number matches")
+    assert res["eu_registry"]["status"] == "Probable"
+    assert any("unchecked_eudract" in n for n in res["guardrail_notes"])

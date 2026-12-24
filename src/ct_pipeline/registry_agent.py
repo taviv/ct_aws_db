@@ -686,6 +686,11 @@ def validate_verification(raw: dict, allowed_ids: set[str], evidence_corpus: str
         if status == "Verified" and (not rid or not quote_ok):
             notes.append(f"{block_name}: downgraded Verified -> Probable ({'no id' if not rid else 'quote_not_found'})")
             status = "Probable" if rid else "Unverified"
+        if block_name == "eu_registry" and status == "Verified" and rid:
+            m = reg.EU_NUMBER.search(rid)
+            if m and int(m[2]) < reg.CTIS_FIRST_SERIAL and rid not in evidence_corpus:
+                notes.append("eu_registry: downgraded Verified -> Probable (unchecked_eudract)")
+                status = "Probable"
         return {
             "status": status,
             "record_id": rid,

@@ -11,9 +11,11 @@ classifications on regulatory approval, EU linkage, and Canadian linkage.
 """
 
 import argparse
+import csv
 import functools
 import html
 import json
+import random
 import sys
 import time
 import urllib.parse
@@ -24,7 +26,6 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import registry_links as rl  # noqa: E402
-
 from ct_pipeline import publications as pub  # noqa: E402
 from ct_pipeline import registries as reg  # noqa: E402
 from ct_pipeline import registry_agent as agent  # noqa: E402
@@ -221,10 +222,81 @@ def write_html_report(out: Path, results: dict[str, dict], score: dict | None) -
     (out / "verify_report.html").write_text(page, encoding="utf-8")
 
 
+def sample_unseen_trials(cache: Path, data: dict, size: int, seed: int, start_year: int = 2016) -> list[str]:
+    """Deterministic sample of `size` unseen large company-run completed Phase 3 trials (excluding GOLD_10),
+    balanced half approved-drug trials and half general stratified trials."""
+    exclude = {g["nct_id"] for g in GOLD_10}
+    pool = json.loads(
+        rl.cached(cache, f"completed_phase3_trials_{start_year}.json", lambda: rl.completed_phase3(start_year))
+    )
+    large = {
+        ps["identificationModule"]["nctId"]: ps
+        for ps in pool
+        if ps["identificationModule"]["nctId"] not in exclude and reg.is_large_company_phase3(ps, 300)
+    }
+    rng = random.Random(seed)
+    n_approved = size // 2
+    approved = list(rl.approved_sample(large, data, seed, n_approved))
+    remaining = {n: ps for n, ps in large.items() if n not in set(approved)}
+    general = rng.sample(sorted(remaining), min(size - len(approved), len(remaining)))
+    return approved + general
+
+
+def write_review_csv(out: Path, results: dict[str, dict]) -> None:
+    fields = [
+        "nct_id",
+        "approval_status",
+        "us_record_id",
+        "approval_reason",
+        "approval_quote",
+        "approval_flags",
+        "eu_status",
+        "eu_record_id",
+        "ca_status",
+        "ca_record_id",
+        "paper_pmid",
+        "met_primary_endpoint",
+        "shared_paper",
+        "tool_calls",
+        "guardrail_notes",
+        "your_verdict",
+        "your_notes",
+    ]
+    rows = []
+    for nct, entry in results.items():
+        r = entry["result"]
+        app, eu, ca, pap = r["regulatory_approval"], r["eu_registry"], r["canada_registry"], r["results_paper"]
+        rows.append(
+            {
+                "nct_id": nct,
+                "approval_status": app["status"],
+                "us_record_id": app["us_record_id"],
+                "approval_reason": app["reason"],
+                "approval_quote": app["evidence_quote"],
+                "approval_flags": ", ".join(app["flags"]),
+                "eu_status": eu["status"],
+                "eu_record_id": eu["record_id"],
+                "ca_status": ca["status"],
+                "ca_record_id": ca["record_id"],
+                "paper_pmid": pap["pmid"],
+                "met_primary_endpoint": pap["met_primary_endpoint"],
+                "shared_paper": pap["shared_paper"],
+                "tool_calls": len(entry.get("trace") or []),
+                "guardrail_notes": "; ".join(r.get("guardrail_notes") or []),
+            }
+        )
+    with open(out / "verify_review.csv", "w", newline="", encoding="utf-8-sig") as f:
+        w = csv.DictWriter(f, fields)
+        w.writeheader()
+        w.writerows(rows)
+
+
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--model", help="Bedrock model or inference-profile ID (e.g. us.amazon.nova-lite-v1:0)")
     ap.add_argument("--ids", help="Comma-separated NCT IDs (defaults to the 10-trial gold benchmark)")
+    ap.add_argument("--sample", type=int, default=0, help="Sample N unseen large Phase 3 trials (excluding GOLD_10)")
+    ap.add_argument("--seed", type=int, default=42, help="Random seed for --sample")
     ap.add_argument("--out", type=Path, default=Path("registry_links"))
     ap.add_argument("--dry-run", action="store_true", help="Build dossiers & fetch full FDA labels only (no Bedrock)")
     ap.add_argument("--refresh", action="store_true", help="Ignore cached Bedrock results")
@@ -237,7 +309,12 @@ def main() -> None:
     cache = args.out / "cache"
     cache.mkdir(parents=True, exist_ok=True)
     data, hc_rows = load_reference_data(cache)
-    nct_ids = [n.strip() for n in args.ids.split(",") if n.strip()] if args.ids else [g["nct_id"] for g in GOLD_10]
+    if args.ids:
+        nct_ids = [n.strip() for n in args.ids.split(",") if n.strip()]
+    elif args.sample > 0:
+        nct_ids = sample_unseen_trials(cache, data, args.sample, args.seed)
+    else:
+        nct_ids = [g["nct_id"] for g in GOLD_10]
 
     executor = agent.ToolExecutor(
         hc_rows=hc_rows,
@@ -315,8 +392,9 @@ def main() -> None:
         return
 
     (args.out / "verify_results.json").write_text(json.dumps(results, indent=2), encoding="utf-8")
-    score = agent.score_against_gold(results, GOLD_10) if not args.ids else None
+    score = agent.score_against_gold(results, GOLD_10) if (not args.ids and not args.sample) else None
     write_html_report(args.out, results, score)
+    write_review_csv(args.out, results)
 
     if score:
         print("\n=== Scorecard vs 10-trial Gold Table ===")
