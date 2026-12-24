@@ -87,12 +87,21 @@ src/ct_pipeline/      one package; handlers.py has the Fetch, Transform, Build a
   db.py               DuckDB connections that spill only under CT_WORK_DIR
   verify.py           data integrity checks behind `make verify`
   llm.py              LLM condition coding (Bedrock) for studies without an exact code
+  registries.py       deterministic EU (CTIS/EudraCT), Health Canada, FDA, EMA & NOC linkers
+  drug_names.py       UNII + NCI Thesaurus drug-name resolver and regional product matcher
+  treatments.py       treatment modality & target classification
+  publications.py     PubMed primary results-paper extraction
+  registry_agent.py   bounded Bedrock Converse tool-use verifier + deterministic guardrails
+  registry_pipeline.py  Phase 3 regulatory-linking pipeline, S3 caching, and Parquet table publisher
 scripts/condition_stats.py  condition-coding coverage per phase behind `make condition-stats`
 scripts/llm_code.py   LLM coding runs and evaluation behind `make llm-eval` / `make llm-code` / `make llm-try`
 scripts/coding_accuracy.py  per-chapter precision/recall vs hand labels behind `make coding-accuracy`
 scripts/recruiting_codes.py  LLM-first codes for recruiting US/Canada phase 3 trials, `make recruiting-codes`
+scripts/registry_links.py    Pilot: FDA, Health Canada and EU links, treatment type, drug names, approvals and the PubMed results paper for 10 large company-run phase 3 trials
+scripts/registry_verify.py   Bedrock tool-use verifier benchmark (10-trial gold table + unseen `--sample` mode, `make registry-verify`)
+scripts/registry_pipeline.py  Phase 3 DuckDB/S3 regulatory-linking CLI (`make registry-run` / `registry-cloud` / `registry-status` / `registry-publish`)
 scripts/umls_coverage.py  what UMLS would add, behind `make umls-coverage`
-statemachine/         Step Functions definition (ASL)
+statemachine/         Step Functions definitions (ASL: `pipeline.asl.json`, `llm.asl.json`, `registry.asl.json`)
 template.yaml         SAM template: buckets, functions, state machine, schedule, CloudFront, Athena
 dashboard/            static dashboards (Chart.js), see "Dashboards"
 scripts/              local_pipeline.py, dev_server.py, verify.py
@@ -105,7 +114,7 @@ All tables are keyed by `nct_id`. One row per study in `studies` and `study_text
 
 | Table | Contents |
 |---|---|
-| `studies` | status, dates, design, enrollment, lead sponsor, eligibility, FDA flags, `phases` (list), `phase_group` (e.g. `PHASE1/PHASE2`, `NA`), `start_end` (start → completion, days), `last_update_post_date` |
+| `studies` | status, dates, design, enrollment, lead sponsor, eligibility, FDA flags, `phases` (list), `phase_group` (e.g. `PHASE1/PHASE2`, `NA`), `start_end` (start → completion, days), `last_update_post_date`, `generic_names` (`; `-separated resolved generic drug names when regulatory linking has been published) |
 | `study_text` | `brief_summary`, `detailed_description`, `eligibility_criteria` (free text, kept apart so the main table stays small) |
 | `study_phases` | one row per phase |
 | `study_conditions` | condition names |
@@ -115,6 +124,9 @@ All tables are keyed by `nct_id`. One row per study in `studies` and `study_text
 | `study_sponsors` | lead sponsor and collaborators (`sponsor_type`, name, class) |
 | `condition_mesh_terms`, `intervention_mesh_terms` | MeSH terms and ancestors from `derivedSection` |
 | `study_condition_codes` | structured condition codes (ICD-10-CM, ICD-11, MONDO, UMLS CUI) per study, with `via`, `match_type`, `source`, `evidence` (the verified protocol quote, for `via='llm'`), ICD-10 chapter/block/category and `ref_version` (see below) |
+| `study_registry_links` | EU (`CTIS` / `EudraCT`) and Health Canada trial registry links per Phase 3 study (`region`, `source`, `record_id`, unified `status`, `match_method`, `evidence_quote`, `reason`, `verified_by`, `model`, `prompt_version`) |
+| `study_approval_links` | trial-specific regulatory approval attribution (`status`, `us_record_id`, `eu_record_id`, `ca_record_id`, `evidence_quote`, `reason`, `flags`) and primary PubMed results paper (`paper_pmid`, `paper_status`, `met_primary_endpoint`, `shared_paper`) |
+| `study_drug_products` | product-level drug identity per tested drug per Phase 3 study (`name_in_trial`, `generic_name`, `company_codes`, `treatment_type`, `acts_on`, and regional `match_`/`brand_`/`record_`/`approved_` for US, EU, Canada) |
 
 ### Condition codes
 
@@ -212,6 +224,59 @@ make llm-status    # latest run: RUNNING/SUCCEEDED/FAILED, passes, studies still
 `ARGS` takes `--phase`, `--limit`, `--workers`, the prices, and `--no-publish` (skip the final Reference run).
 A run ends without publishing as FAILED if a pass raises (e.g. no Bedrock access to the model); if a pass makes no
 progress because every call failed, the loop stops and publishes what is cached. `make llm-status` shows the error.
+
+### Regulatory & publication linking (Phase 3)
+
+Links Phase 3 (`PHASE3`, `PHASE2/PHASE3`) ClinicalTrials.gov studies to EU trial records (CTIS + declared EudraCT),
+Health Canada trial records (by NCT and sponsor protocol code with version-suffix normalization and sponsor check),
+approved drug products (FDA Drugs@FDA + NDC biologics, EMA medicines + PSUSA, Health Canada NOC), trial-specific
+FDA label citations, and primary PubMed results papers.
+
+Product-level drug approval (`study_drug_products`) is kept strictly separate from trial-specific approval attribution
+(`study_approval_links`). All registry, paper, and approval statuses share one consistent 3-tier scale:
+
+| Status | Meaning |
+|---|---|
+| `Verified` | Direct, explicit evidence grounded in a retrieved regulatory record, FDA label, or paper with a verbatim quote |
+| `Possible` | Plausible link without explicit trial-specific confirmation (e.g., positive trial matching an approved product/indication without an FDA label citation, or a CT.gov-declared historical EudraCT ID that cannot be fetched automatically) |
+| `Unverified` | No grounded match, negative trial, population/timing mismatch, no matched product, or missing evidence |
+
+**Deterministic-first + bounded Bedrock verifier.** Every target study runs deterministic linking ($0). Completed
+studies with a matched drug product or registry candidate are then verified through a bounded Bedrock Converse
+tool-use loop (`us.amazon.nova-lite-v1:0`, max 5 read-only tool steps across Health Canada, CTIS, openFDA labels,
+Health Canada NOC, and PubMed) with code-enforced guardrails: ungrounded IDs are dropped, `Verified` requires a
+verbatim quote in retrieved evidence, generic FDA indication quotes are rejected as trial-specific verification,
+direct NCT-in-FDA-label citations are anchored deterministically, and negative trials cannot be positively attributed.
+Pass `--include-all` to run Bedrock on ongoing or zero-candidate studies as well.
+
+**S3 caching & serverless execution.** Bulk regulatory dumps, openFDA labels (keyed by `application_number`), and
+batched CT.gov secondary IDs are cached under `s3://<DataBucket>/reference/regulatory/`. Per-trial results are saved
+every 25 studies to `reference/registry_verify_cache.json` (keyed by `PROMPT_VERSION` and model ID), so interrupted
+runs resume automatically. `RegistryStateMachine` loops 12-minute `RegistryFunction` passes until complete and then
+invokes `ReferenceFunction` to publish `study_registry_links`, `study_approval_links`, `study_drug_products`, and the
+`studies.generic_names` column into `curated/CURRENT.json` and Glue/Athena.
+
+```bash
+# Benchmark on 10-trial gold table or fresh unseen sample:
+make registry-verify MODEL=us.amazon.nova-lite-v1:0
+make registry-verify MODEL=us.amazon.nova-lite-v1:0 ARGS="--sample 20 --seed 42"
+
+# DuckDB / S3 pipeline (CloudShell or local):
+make registry-run MODEL=us.amazon.nova-lite-v1:0 ARGS="--dry-run"   # free count & cost estimate
+make registry-cloud MODEL=us.amazon.nova-lite-v1:0 ARGS="--limit 50" # 50-trial smoke test
+make registry-cloud MODEL=us.amazon.nova-lite-v1:0                 # full resumable Phase 3 backfill
+make registry-status                                               # progress, passes, cost, or error
+make registry-publish                                              # republish Parquet + Glue from cache
+```
+
+Example Athena / DuckDB query using `studies.generic_names` and trial-specific approval links:
+
+```sql
+SELECT s.nct_id, s.brief_title, s.generic_names, a.status AS approval_status, a.us_record_id, a.paper_pmid
+FROM studies s
+LEFT JOIN study_approval_links a USING (nct_id)
+WHERE s.generic_names ILIKE '%semaglutide%';
+```
 
 ### Recruiting-trial codes (draft for patient trial search)
 

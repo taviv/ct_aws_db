@@ -118,3 +118,35 @@ def llm_handler(event, context):
     info["estimated_cost_usd"] = llm_run.estimated_cost(info["usage"], event.get("prices"))
     logger.info("LLM pass: %s", info)
     return info
+
+
+def registry_handler(event, context):
+    """
+    One time-boxed Phase 3 regulatory-linking pass over the current snapshot; RegistryStateMachine repeats it
+    while it makes progress and is not `complete`. Event: {"model", "phases": [...], "limit", "completed_only",
+    "include_all"}. Results go to reference/registry_verify_cache.json, saved every 25 studies.
+    """
+    from . import registry_pipeline as rp
+
+    settings = Settings.from_env()
+    store = open_store(settings.data_uri)
+    work = Path(settings.work_dir) / "registry"
+    shutil.rmtree(work, ignore_errors=True)
+    deadline = time.monotonic() + context.get_remaining_time_in_millis() / 1000 - LLM_MARGIN_S if context else None
+    ev = event or {}
+    phases = tuple(ev.get("phases") or rp.DEFAULT_PHASES)
+    try:
+        info = rp.run_registry_pass(
+            store=store,
+            work=work,
+            model_id=ev["model"],
+            phases=phases,
+            limit=ev.get("limit") or None,
+            completed_only=bool(ev.get("completed_only", False)),
+            include_all=bool(ev.get("include_all", False)),
+            deadline=deadline,
+        )
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+    logger.info("Registry pass: %s", info)
+    return info

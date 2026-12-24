@@ -10,3 +10,4 @@ samconfig.toml
 .analysis-venv/
 duration_report/
 burden_report/
+registry_links/

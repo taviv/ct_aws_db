@@ -258,12 +258,28 @@ def _publish(settings, store, site_store, con, work: Path, run_id, mode, previou
     out_dir = work / "out"
     attach_snapshot(con, out_dir)
     reference = download_reference(store, work / "reference")
-    derived = ()
+    derived: list[str] = []
     if reference is None:
         logger.warning("No reference/CURRENT.json yet; skipping study_condition_codes (run the Reference function)")
     else:
         counts["study_condition_codes"] = code_conditions(con, work / "reference", out_dir, reference["version"])
-        derived = DERIVED_TABLES
+        derived.extend(DERIVED_TABLES)
+
+    from .registry_pipeline import (
+        REGISTRY_CACHE_KEY,
+        REGISTRY_TABLES,
+        enrich_studies_generic_names,
+        publish_registry_tables,
+    )
+
+    reg_cache = store.get_json(REGISTRY_CACHE_KEY)
+    if reg_cache:
+        counts.update(publish_registry_tables(con, reg_cache, out_dir))
+        enrich_studies_generic_names(con, out_dir)
+        attach_snapshot(con, out_dir, ("studies",))
+        derived.extend(REGISTRY_TABLES)
+
+    if derived:
         attach_snapshot(con, out_dir, derived)
 
     tables = {}
