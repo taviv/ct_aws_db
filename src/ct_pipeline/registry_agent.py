@@ -23,7 +23,7 @@ from datetime import datetime, timezone
 from ct_pipeline import llm
 from ct_pipeline import registries as reg
 
-PROMPT_VERSION = "v1"
+PROMPT_VERSION = "v2"
 MAX_TOOL_STEPS = 5
 FINAL_TOOL = "record_verification"
 
@@ -49,30 +49,33 @@ Core rules (strict):
 2. Separate drug approval from trial-specific approval. That a drug is approved in the US, EU, or Canada
    does NOT mean THIS trial supported an approval. Never mark `regulatory_approval.status` as "Verified"
    from drug name + post-trial approval date alone.
-3. For `regulatory_approval.status = "Verified"`, a retrieved regulatory document (such as an FDA drug label's
-   clinical studies section or an official supplement/review) must explicitly identify THIS trial (by NCT ID,
-   trial acronym, protocol ID, or distinctive trial design + enrollment + endpoint) and you MUST copy a
-   verbatim `evidence_quote` from that retrieved text.
-4. Explicit negative / non-attribution rules:
-   - If the results paper reports that the trial failed its primary endpoint (e.g. did not meet primary
-     endpoint / did not replicate), set `regulatory_approval.status = "Unverified"` and include flag
-     "negative_trial" (unless an FDA label explicitly cites this trial as supporting an approval).
-   - If the listed approval predates the trial's completion and no later label/supplement cites this trial,
-     do not attribute the original approval to this trial; include flag "approval_predates_trial".
-   - If the trial studied only a regional or narrow subpopulation not established as supporting the
-     authorization, set `regulatory_approval.status = "Unverified"` and include flag "population_mismatch".
-   - If a publication reports multiple NCTs, set `results_paper.shared_paper = true`, include flag
-     "shared_paper" if relevant, and evaluate regulatory evidence for THIS NCT only.
-   - If no results paper is found, do not treat that as proof of a wrong drug match; include flag
-     "missing_evidence".
-5. Registry record verification (`eu_registry` and `canada_registry`):
-   - "Verified": a retrieved EU (CTIS or EudraCT) or Health Canada record matches this trial on BOTH
-     identifier (NCT, EU number, or protocol ID) AND trial substance (title, sponsor, drug). If a EudraCT
-     number was NOT retrieved/verified from a registry record (only listed on CT.gov), do not mark "Verified"
-     unless confirmed by a retrieved CTIS record or registry lookup.
-   - "Probable": a retrieved candidate record aligns strongly on protocol/title/sponsor/drug, but lacks
-     explicit NCT cross-reference or full confirmation.
-   - "Unverified": no matching record was retrieved, or the retrieved record cannot be confirmed as this trial.
+3. `regulatory_approval.status` tiers (choose carefully):
+   - "Verified": a retrieved regulatory document (such as an FDA drug label's clinical studies section or
+     an official supplement/review) explicitly identifies THIS trial (by NCT ID, trial acronym, protocol ID,
+     or distinctive trial design + enrollment + endpoint) AND you copy a verbatim `evidence_quote` from
+     that retrieved text.
+   - "Possible": no retrieved regulatory document explicitly cites THIS trial, BUT the trial had positive
+     results (`met_primary_endpoint = "yes"`) AND the tested drug and studied indication align with an
+     approved product (e.g. an approved combination/drug for the same condition, or a positive Phase 3 trial
+     whose approval attribution still requires confirmation). Include flag "approval_predates_trial" if the
+     listed approval predates trial completion, and "shared_paper" if the publication covers multiple NCTs.
+   - "Unverified": the trial failed its primary endpoint (`met_primary_endpoint = "no"`, flag
+     "negative_trial"), OR studied only a narrow/regional subpopulation not established as supporting the
+     authorization (flag "population_mismatch", e.g. a single-country male cohort for a broadly approved
+     vaccine), OR has no results publication / evidence linking it to an approval (flag "missing_evidence").
+4. Explicit rules:
+   - If a publication reports multiple NCTs ("also reports NCT..."), set `results_paper.shared_paper = true`,
+     include flag "shared_paper", and evaluate regulatory evidence for THIS NCT only.
+   - Missing results paper alone is "missing_evidence", not proof of a wrong drug match.
+5. Registry record verification (`eu_registry` and `canada_registry` — keep these strictly separate; NEVER
+   copy Health Canada text into `eu_registry` or EU text into `canada_registry`):
+   - "Verified": a retrieved EU CTIS or Health Canada portal record matches this trial on BOTH identifier
+     (NCT, EU CT number, or protocol ID) AND trial substance (title, sponsor, drug), with a verbatim quote
+     from THAT region's retrieved record.
+   - "Probable": a retrieved candidate record aligns strongly on protocol/title/sponsor/drug without full
+     cross-confirmation, OR an EU EudraCT number is declared on CT.gov (`EUDRACT_NUMBER`) where automated
+     EU CTR retrieval is unavailable.
+   - "Unverified": no matching record was retrieved for that region, or the record does not match this trial.
 
 Navigation order:
 1. Read the pre-loaded dossier first. If all four blocks (`eu_registry`, `canada_registry`, `results_paper`,
@@ -411,22 +414,32 @@ def build_dossier(
         if d.get("trial_use_ca"):
             lines.append(f"  CA heuristic trial_use: {d['trial_use_ca']}")
 
-    lines.append("\nPRE-LOADED REGISTRY LINKS:")
-    if not links:
-        lines.append("- none")
-    for r in links:
-        rid = str(r.get("record_id") or "")
-        if rid:
-            allowed_ids.add(rid)
-        entry = (
-            f"- [{r.get('source')}] method={r.get('method')} id={rid} "
-            f"date={r.get('record_date') or ''} title={r.get('record_title') or ''} "
-            f"detail={r.get('record_detail') or ''} check={r.get('check') or ''}"
-        )
-        lines.append(entry)
-        # Only retrieved records (not unverified EudraCT placeholders) enter the evidence corpus
-        if r.get("check") != "not checked automatically":
-            evidence_parts.append(entry)
+    eu_links = [r for r in links if (r.get("source") or "").startswith("EU")]
+    hc_links = [r for r in links if (r.get("source") or "").startswith("Health Canada")]
+    fda_links = [r for r in links if (r.get("source") or "").startswith("FDA")]
+
+    def _add_link_section(heading: str, section_links: list[dict]) -> None:
+        lines.append(f"\n{heading}:")
+        if not section_links:
+            lines.append("- none")
+            return
+        for r in section_links:
+            rid = str(r.get("record_id") or "")
+            if rid:
+                allowed_ids.add(rid)
+            entry = (
+                f"- [{r.get('source')}] method={r.get('method')} id={rid} "
+                f"date={r.get('record_date') or ''} title={r.get('record_title') or ''} "
+                f"detail={r.get('record_detail') or ''} check={r.get('check') or ''}"
+            )
+            lines.append(entry)
+            if r.get("check") != "not checked automatically":
+                evidence_parts.append(entry)
+
+    _add_link_section("PRE-LOADED EU REGISTRY LINKS", eu_links)
+    _add_link_section("PRE-LOADED HEALTH CANADA REGISTRY LINKS", hc_links)
+    if fda_links:
+        _add_link_section("PRE-LOADED FDA LABEL NCT CITATIONS", fda_links)
 
     query_terms = _trial_query_terms(ps)
     if fda_labels_by_app:
@@ -509,10 +522,15 @@ class ToolExecutor:
         return f"Unknown tool: {name}", set(), ""
 
     def _search_hc(self, query: str, sponsor: str, drug: str) -> tuple[str, set[str], str]:
+        q_clean = (query or "").strip()
+        q_low = q_clean.lower()
         tokens = set(re.findall(r"[a-z0-9]{3,}", f"{query} {sponsor} {drug}".lower()))
         norm_q = reg.normalize_protocol(query)
         scored = []
         for r in self.hc_rows:
+            cid = str(r.get("Control number") or "").strip()
+            reg_url = str(r.get("Registry URL") or "").lower()
+            proto_norm = reg.normalize_protocol(r.get("Protocol number"))
             blob = " ".join(
                 str(r.get(k) or "")
                 for k in (
@@ -526,8 +544,12 @@ class ToolExecutor:
             )
             low = blob.lower()
             score = sum(1 for t in tokens if t in low)
-            if norm_q and len(norm_q) >= 4 and norm_q in reg.normalize_protocol(r.get("Protocol number")):
-                score += 5
+            if q_clean and cid and q_clean == cid:
+                score += 10
+            if q_low and q_low.startswith("nct") and q_low in reg_url:
+                score += 10
+            if norm_q and len(norm_q) >= 4 and norm_q in proto_norm:
+                score += 6
             if sponsor and sponsor.lower().split()[0] in (r.get("Sponsor") or "").lower():
                 score += 2
             if drug and drug.lower() in (r.get("Treatment") or "").lower():
@@ -680,11 +702,13 @@ def validate_verification(raw: dict, allowed_ids: set[str], evidence_corpus: str
     p_quote_ok = len(p_quote) >= 8 and llm.evidence_found(p_quote, evidence_corpus)
     if p_status == "Verified" and not pmid:
         p_status = "Unverified"
+    shared_detected = bool(re.search(r"also reports NCT\d{8}", evidence_corpus))
+    shared_paper = bool(pb.get("shared_paper")) or shared_detected
     paper_res = {
         "status": p_status,
         "pmid": pmid,
         "met_primary_endpoint": met,
-        "shared_paper": bool(pb.get("shared_paper")),
+        "shared_paper": shared_paper,
         "evidence_quote": p_quote,
         "quote_found": p_quote_ok,
         "reason": str(pb.get("reason") or "").strip(),
@@ -707,6 +731,8 @@ def validate_verification(raw: dict, allowed_ids: set[str], evidence_corpus: str
         a_status = "Possible"
     if met == "no" and "negative_trial" not in flags:
         flags.append("negative_trial")
+    if shared_paper and "shared_paper" not in flags:
+        flags.append("shared_paper")
     if "negative_trial" in flags and a_status == "Possible":
         notes.append("regulatory_approval: downgraded Possible -> Unverified (negative_trial)")
         a_status = "Unverified"

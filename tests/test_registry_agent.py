@@ -293,3 +293,60 @@ def test_score_against_gold():
     ]
     score = agent.score_against_gold(results, gold)
     assert score["totals"] == {"approval": [1, 1], "eu": [1, 1], "canada": [1, 1]}
+
+
+def test_search_hc_handles_single_token_control_number_and_nct():
+    hc_rows = [
+        {
+            "Control number": "251231",
+            "Protocol number": "ADCT-402-311",
+            "Official protocol title": "LOTIS 5 Phase 3 study",
+            "Sponsor": "ADC THERAPEUTICS SA",
+            "Treatment": "Loncastuximab tesirine",
+            "Approved": "2021-06-01",
+            "Registry URL": "https://clinicaltrials.gov/study/NCT04384484",
+        }
+    ]
+    executor = agent.ToolExecutor(
+        hc_rows=hc_rows,
+        noc_uses={},
+        fetch_fda_label=lambda app: None,
+        fetch_ctis_record=lambda num: None,
+        search_ctis_api=lambda q: [],
+        search_pubmed_api=lambda q: [],
+    )
+    text_by_cid, ids_by_cid, _ = executor.run("search_health_canada", {"query": "251231"})
+    assert "251231" in ids_by_cid
+    assert "ADCT-402-311" in text_by_cid
+
+    text_by_nct, ids_by_nct, _ = executor.run("search_health_canada", {"query": "NCT04384484"})
+    assert "251231" in ids_by_nct
+    assert "LOTIS 5" in text_by_nct
+
+
+def test_validate_verification_sets_shared_paper_deterministically():
+    corpus = "PMID 42981569 Check: NCT number in the abstract; also reports NCT06347003"
+    raw = {
+        "eu_registry": {"status": "Unverified", "record_id": "", "evidence_quote": "", "reason": ""},
+        "canada_registry": {"status": "Unverified", "record_id": "", "evidence_quote": "", "reason": ""},
+        "results_paper": {
+            "status": "Verified",
+            "pmid": "42981569",
+            "met_primary_endpoint": "yes",
+            "shared_paper": False,
+            "evidence_quote": "",
+            "reason": "",
+        },
+        "regulatory_approval": {
+            "status": "Possible",
+            "us_record_id": "",
+            "eu_record_id": "",
+            "ca_record_id": "",
+            "evidence_quote": "",
+            "reason": "indication aligns",
+            "flags": [],
+        },
+    }
+    res = agent.validate_verification(raw, {"42981569"}, corpus)
+    assert res["results_paper"]["shared_paper"] is True
+    assert "shared_paper" in res["regulatory_approval"]["flags"]
