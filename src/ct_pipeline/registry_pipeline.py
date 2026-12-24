@@ -284,9 +284,11 @@ def _s3_cached_bytes(store: Store, local_dir: Path, name: str, produce: Callable
     if local.exists():
         return local.read_bytes()
     key_name = f"{REGISTRY_SOURCES_PREFIX}{name}"
-    if store.exists(key_name):
-        store.download(key_name, local)
-        return local.read_bytes()
+    cached = store.get_bytes(key_name)
+    if cached is not None:
+        local.parent.mkdir(parents=True, exist_ok=True)
+        local.write_bytes(cached)
+        return cached
     logger.info("Downloading regulatory source %s", name)
     body = produce()
     if not body:
@@ -322,12 +324,20 @@ def _download_fda_nct_labels() -> bytes:
 
 def _download_health_canada_portal(work_dir: Path) -> bytes:
     import html as _html
+    import http.cookiejar
+    import shutil
 
-    jar = work_dir / "hc_cookies.txt"
+    jar_path = work_dir / "hc_cookies.txt"
+    has_curl = shutil.which("curl") is not None
+    opener = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar()))
 
     def get(url: str) -> bytes:
-        cmd = ["curl", "-fsSL", "-m", "120", "-c", str(jar), "-b", str(jar), url]
-        return subprocess.run(cmd, capture_output=True, check=True).stdout
+        if has_curl:
+            cmd = ["curl", "-fsSL", "-m", "120", "-c", str(jar_path), "-b", str(jar_path), url]
+            return subprocess.run(cmd, capture_output=True, check=True).stdout
+        req = urllib.request.Request(url, headers={"User-Agent": "ct-pipeline/1.0"})
+        with opener.open(req, timeout=120) as resp:
+            return resp.read()
 
     page = get(f"{HC_PORTAL}/en/search?page&_format=csv").decode("utf-8", "replace")
     for _ in range(600):
@@ -337,7 +347,7 @@ def _download_health_canada_portal(work_dir: Path) -> bytes:
         time.sleep(0.5)
         page = get(HC_PORTAL + step[1]).decode("utf-8", "replace")
     link = re.search(r"/sites/[\w/.-]*views_data_export/[\w/.-]+\.csv", page.replace("\\/", "/"))
-    jar.unlink(missing_ok=True)
+    jar_path.unlink(missing_ok=True)
     if not link:
         raise RuntimeError("Health Canada portal export did not produce a CSV link")
     rows = csv.DictReader(io.StringIO(get(HC_PORTAL + link[0]).decode("utf-8-sig")))
@@ -418,9 +428,9 @@ def make_fda_label_fetcher(store: Store, local_dir: Path) -> Callable[[str], dic
             doc = json.loads(local.read_text(encoding="utf-8"))
             mem[app] = doc or None
             return mem[app]
-        if store.exists(s3_key):
-            doc = store.get_json(s3_key)
-            local.write_text(json.dumps(doc or {}), encoding="utf-8")
+        doc = store.get_json(s3_key)
+        if doc is not None:
+            local.write_text(json.dumps(doc), encoding="utf-8")
             mem[app] = doc or None
             return mem[app]
         params = urllib.parse.urlencode({"search": f'openfda.application_number:"{app}"', "limit": 1})

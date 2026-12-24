@@ -262,3 +262,23 @@ def test_run_registry_pass_and_publish_parquet_tables(tmp_path):
         assert drug_cnt >= 2
     finally:
         con.close()
+
+
+def test_s3_cached_bytes_and_fda_label_cache(tmp_path):
+    store = LocalStore(tmp_path / "store")
+    calls = []
+
+    def produce():
+        calls.append(1)
+        return b"hello-reg"
+
+    # First call populates local + store; second call on fresh local dir reads from store via get_bytes
+    assert rp._s3_cached_bytes(store, tmp_path / "l1", "sample.bin", produce) == b"hello-reg"
+    assert rp._s3_cached_bytes(store, tmp_path / "l2", "sample.bin", produce) == b"hello-reg"
+    assert len(calls) == 1
+
+    # Pre-seeded FDA label in store is returned without hitting HTTP
+    store.put_json(f"{rp.FDA_LABEL_PREFIX}NDA215833.json", {"openfda": {"application_number": ["NDA215833"]}})
+    fetcher = rp.make_fda_label_fetcher(store, tmp_path / "lbl")
+    doc = fetcher("NDA215833")
+    assert doc == {"openfda": {"application_number": ["NDA215833"]}}

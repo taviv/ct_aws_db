@@ -114,6 +114,9 @@ def cmd_status(args) -> None:
     desc = sfn.describe_execution(executionArn=ex["executionArn"])
     print(f"Execution: {ex['name']}")
     print(f"Status:    {desc['status']} (started {desc['startDate']})")
+    if desc.get("error") or desc.get("cause"):
+        print(f"Error:     {desc.get('error', '')}")
+        print(f"Cause:     {desc.get('cause', '')}")
     hist = sfn.get_execution_history(executionArn=ex["executionArn"], maxResults=200, reverseOrder=True)["events"]
     passes = [
         json.loads(e["taskSucceededEventDetails"]["output"])
