@@ -835,9 +835,7 @@ def run_registry_pass(
 
     cache: dict[str, dict] = store.get_json(REGISTRY_CACHE_KEY) or {}
     todo = [
-        n
-        for n in nct_ids
-        if not _cached_entry_valid(cache.get(n), model_id, ps=ps_map.get(n), include_all=include_all)
+        n for n in nct_ids if not _cached_entry_valid(cache.get(n), model_id, ps=ps_map.get(n), include_all=include_all)
     ]
     cached_count = len(nct_ids) - len(todo)
 
@@ -959,7 +957,10 @@ def publish_registry_tables(con, cache_entries: dict[str, dict], out_dir: Path) 
     app_rows: list[tuple] = []
     drug_rows_out: list[tuple] = []
 
+    valid_ncts = {r[0] for r in con.execute("SELECT nct_id FROM studies").fetchall()}
     for nct in sorted(cache_entries):
+        if nct not in valid_ncts:
+            continue
         entry = cache_entries[nct] or {}
         res = entry.get("result") or {}
         vby = entry.get("verified_by") or ("bedrock" if entry.get("model") else "deterministic")

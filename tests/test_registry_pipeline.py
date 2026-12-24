@@ -326,3 +326,36 @@ def test_paper_row_deterministic_indexed_nct():
     row = rp.paper_row_deterministic(ps, pubmed_search=lambda q: articles)
     assert row["pmid"] == "25555555"
     assert "indexed by PubMed" in row["check"]
+
+
+def test_cache_invalidation_and_publish_filters_excluded_studies(tmp_path):
+    base = {
+        "prompt": agent.PROMPT_VERSION,
+        "verified_by": "deterministic",
+        "model": "",
+        "overall_status": "RECRUITING",
+        "last_update": "2025-01-01",
+    }
+    ps_same = {"statusModule": {"overallStatus": "RECRUITING", "lastUpdatePostDateStruct": {"date": "2025-01-01"}}}
+    ps_updated = {"statusModule": {"overallStatus": "COMPLETED", "lastUpdatePostDateStruct": {"date": "2026-06-01"}}}
+    assert rp._cached_entry_valid(base, "m1", ps=ps_same, include_all=False) is True
+    assert rp._cached_entry_valid(base, "m1", ps=ps_same, include_all=True) is False
+    assert rp._cached_entry_valid(base, "m1", ps=ps_updated, include_all=False) is False
+
+    # Excluded study in cache is not published to Parquet tables
+    con = connect(tmp_path / "fwork")
+    try:
+        con.execute("CREATE TABLE studies (nct_id VARCHAR)")
+        con.execute("INSERT INTO studies VALUES ('NCT04689828')")
+        counts = rp.publish_registry_tables(
+            con,
+            {
+                "NCT04689828": {"result": {}, "links": [], "drugs": []},
+                "NCT99999999": {"result": {}, "links": [], "drugs": []},
+            },
+            tmp_path / "out",
+        )
+        assert counts["study_approval_links"] == 1
+        assert counts["study_registry_links"] == 2
+    finally:
+        con.close()

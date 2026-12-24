@@ -536,4 +536,3 @@ def test_validate_verification_negative_trial_downgrades_verified_and_direct_hit
     res_hit = agent.validate_verification(raw_wrong_app, {"NCT03274492", "BLA761121", "NDA000001", "11111111"}, corpus)
     assert res_hit["regulatory_approval"]["status"] == "Verified"
     assert res_hit["regulatory_approval"]["us_record_id"] == "BLA761121"
-
