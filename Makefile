@@ -1,7 +1,7 @@
 STACK ?= ct-pipeline
 PY    ?= python3
 
-.PHONY: install test lint fmt validate build deploy dashboards backfill run reference umls-coverage llm-eval llm-code llm-try llm-code-cloud llm-xeval llm-adjudicate llm-status llm-retry condition-stats condition-audit trial-match recruiting-codes coding-accuracy duration-experiments phase3-duration-dataset us-burden verify local serve
+.PHONY: install test lint fmt validate build deploy dashboards backfill run reference umls-coverage llm-eval llm-code llm-try llm-code-cloud llm-xeval llm-adjudicate llm-status llm-retry condition-stats condition-audit trial-match recruiting-codes coding-accuracy duration-experiments phase3-duration-dataset us-burden registry-verify verify local serve
 
 install:
 	$(PY) -m pip install -r requirements-dev.txt
@@ -140,6 +140,12 @@ llm-status:
 	@test -x .verify-venv/bin/python || $(VERIFY_PY) -m venv .verify-venv
 	@.verify-venv/bin/python -m pip install -q -r src/requirements.txt boto3
 	.verify-venv/bin/python scripts/llm_code.py status --stack $(STACK)
+
+## Verify and score trial-to-registry / trial-to-approval links with Bedrock (MODEL=<id>, or ARGS="--dry-run")
+registry-verify:
+	@test -x .verify-venv/bin/python || $(VERIFY_PY) -m venv .verify-venv
+	@.verify-venv/bin/python -m pip install -q -r src/requirements.txt boto3
+	.verify-venv/bin/python scripts/registry_verify.py $(if $(MODEL),--model "$(MODEL)",) $(ARGS)
 
 ## Data integrity checks against the live stack (README: "Verifying the data")
 VERIFY_PY := $(shell command -v python$(RUNTIME) || echo $(PY))

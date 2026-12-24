@@ -1,0 +1,295 @@
+from ct_pipeline import registry_agent as agent
+
+
+def _sample_ps():
+    return {
+        "identificationModule": {
+            "nctId": "NCT04689828",
+            "acronym": "PSMAfore",
+            "briefTitle": "Study of 177Lu-PSMA-617 in Metastatic Castration-Resistant Prostate Cancer",
+            "officialTitle": "A Phase 3 Study Comparing 177Lu-PSMA-617 vs ARPI in mCRPC (PSMAfore)",
+            "orgStudyIdInfo": {"id": "CAAA617B12302"},
+            "secondaryIdInfos": [{"id": "2023-507772-50-00"}],
+        },
+        "statusModule": {
+            "startDateStruct": {"date": "2021-06-15"},
+            "primaryCompletionDateStruct": {"date": "2023-06-21"},
+            "completionDateStruct": {"date": "2025-03-01"},
+        },
+        "designModule": {"phases": ["PHASE3"], "enrollmentInfo": {"count": 468}},
+        "sponsorCollaboratorsModule": {"leadSponsor": {"name": "Novartis Pharmaceuticals"}},
+        "conditionsModule": {"conditions": ["Metastatic Castration-Resistant Prostate Cancer"]},
+        "descriptionModule": {"briefSummary": "Phase 3 randomized study of Pluvicto in taxane-naive mCRPC."},
+    }
+
+
+def _sample_label():
+    return {
+        "openfda": {"brand_name": ["PLUVICTO"], "application_number": ["NDA215833"]},
+        "effective_time": "20250401",
+        "indications_and_usage": [
+            "PLUVICTO is indicated for the treatment of adult patients with PSMA-positive mCRPC."
+        ],
+        "clinical_studies": [
+            "14.1 PSMAfore (NCT04689828) was a randomized, multicenter, open-label Phase 3 trial in 468 patients "
+            "with PSMA-positive mCRPC who had progressed on an ARPI."
+        ],
+    }
+
+
+def test_extract_label_snippets_finds_acronym_and_nct():
+    snippet = agent.extract_label_snippets(_sample_label(), ["NCT04689828", "PSMAfore"])
+    assert "NDA215833" in snippet
+    assert "PSMAfore (NCT04689828)" in snippet
+    assert "Indications and Usage" in snippet
+
+
+def test_build_dossier_populates_allowed_ids_and_corpus():
+    ps = _sample_ps()
+    links = [
+        {
+            "source": "Health Canada: trial portal",
+            "method": "id",
+            "record_id": "249517",
+            "record_title": "PSMAfore study",
+            "record_detail": "Completed; Novartis",
+            "record_date": "2021-05-01",
+            "check": "protocol number matches",
+        },
+        {
+            "source": "EU: EudraCT register",
+            "method": "id",
+            "record_id": "2020-003969-19",
+            "check": "not checked automatically",
+        },
+    ]
+    drugs = [
+        {
+            "name_in_trial": "177Lu-PSMA-617",
+            "generic_name": "lutetium lu 177 vipivotide tetraxetan",
+            "treatment_type": "Radiopharmaceutical",
+            "company_codes": "AAA617",
+            "match_us": "own product",
+            "brand_us": "PLUVICTO",
+            "record_us": "NDA215833",
+            "approved_us": "2022-03-23",
+            "match_eu": "own product",
+            "brand_eu": "PLUVICTO",
+            "record_eu": "EMEA/H/C/005483",
+            "approved_eu": "2022-12-09",
+            "match_ca": "none found",
+        }
+    ]
+    paper = {
+        "pmid": "39288781",
+        "journal": "Lancet",
+        "published": "2024-09-15",
+        "paper_title": "PSMAfore results",
+        "conclusion": "Significantly prolonged rPFS.",
+    }
+    dossier, allowed_ids, corpus = agent.build_dossier(
+        ps, links, drugs, paper, fda_labels_by_app={"NDA215833": _sample_label()}
+    )
+    assert {"NCT04689828", "249517", "NDA215833", "EMEA/H/C/005483", "39288781"} <= allowed_ids
+    assert "PSMAfore (NCT04689828)" in corpus
+    # Unchecked EudraCT placeholder must not enter the evidence corpus
+    assert "not checked automatically" not in corpus
+    assert "TRIAL: NCT04689828 (PSMAfore)" in dossier
+
+
+def test_validate_verification_guardrails():
+    corpus = "FDA Label NDA215833: 14.1 PSMAfore (NCT04689828) was a randomized Phase 3 trial in 468 patients."
+    allowed = {"NCT04689828", "NDA215833", "249517"}
+
+    # 1. Valid verified claim passes untouched
+    good = {
+        "eu_registry": {"status": "Unverified", "record_id": "", "evidence_quote": "", "reason": "none"},
+        "canada_registry": {"status": "Probable", "record_id": "249517", "evidence_quote": "", "reason": "matches"},
+        "results_paper": {
+            "status": "Unverified",
+            "pmid": "",
+            "met_primary_endpoint": "none",
+            "shared_paper": False,
+            "evidence_quote": "",
+            "reason": "none",
+        },
+        "regulatory_approval": {
+            "status": "Verified",
+            "us_record_id": "NDA215833",
+            "eu_record_id": "",
+            "ca_record_id": "",
+            "evidence_quote": "PSMAfore (NCT04689828) was a randomized Phase 3 trial",
+            "reason": "Cited in PLUVICTO FDA label",
+            "flags": [],
+        },
+    }
+    res = agent.validate_verification(good, allowed, corpus)
+    assert res["regulatory_approval"]["status"] == "Verified"
+    assert res["regulatory_approval"]["quote_found"] is True
+    assert res["guardrail_notes"] == []
+
+    # 2. Hallucinated ID and fabricated quote are caught and downgraded
+    bad = {
+        "eu_registry": {
+            "status": "Verified",
+            "record_id": "2099-999999-99",
+            "evidence_quote": "invented EU text",
+            "reason": "guessed",
+        },
+        "canada_registry": {"status": "Unverified", "record_id": "", "evidence_quote": "", "reason": ""},
+        "results_paper": {
+            "status": "Verified",
+            "pmid": "99999999",
+            "met_primary_endpoint": "no",
+            "shared_paper": False,
+            "evidence_quote": "",
+            "reason": "",
+        },
+        "regulatory_approval": {
+            "status": "Verified",
+            "us_record_id": "NDA215833",
+            "eu_record_id": "",
+            "ca_record_id": "",
+            "evidence_quote": "completely fabricated FDA approval quote",
+            "reason": "hallucinated",
+            "flags": [],
+        },
+    }
+    res2 = agent.validate_verification(bad, allowed, corpus)
+    assert res2["eu_registry"]["record_id"] == ""
+    assert res2["eu_registry"]["status"] == "Unverified"
+    assert res2["results_paper"]["pmid"] == ""
+    assert res2["results_paper"]["status"] == "Unverified"
+    # Fabricated quote downgrades Verified -> Possible; negative endpoint then downgrades to Unverified
+    assert res2["regulatory_approval"]["status"] == "Unverified"
+    assert "negative_trial" in res2["regulatory_approval"]["flags"]
+    assert any("quote_not_found" in n for n in res2["guardrail_notes"])
+
+
+def test_tool_executor_and_agent_navigation_loop():
+    hc_rows = [
+        {
+            "Control number": "249517",
+            "Protocol number": "CAAA617B12302",
+            "Official protocol title": "PSMAfore Phase 3 study of 177Lu-PSMA-617 in mCRPC",
+            "Sponsor": "Novartis Pharmaceuticals Canada Inc.",
+            "Treatment": "177Lu-PSMA-617",
+            "Approved": "2021-05-01",
+            "Registry URL": "",
+        }
+    ]
+    executor = agent.ToolExecutor(
+        hc_rows=hc_rows,
+        noc_uses={"PLUVICTO": [("2025-05-01", "New indication for taxane-naive mCRPC")]},
+        fetch_fda_label=lambda app: _sample_label() if app == "NDA215833" else None,
+        fetch_ctis_record=lambda num: None,
+        search_ctis_api=lambda q: [],
+        search_pubmed_api=lambda q: [],
+    )
+
+    class FakeBedrock:
+        def __init__(self):
+            self.calls = 0
+
+        def converse(self, **kwargs):
+            self.calls += 1
+            if self.calls == 1:
+                return {
+                    "usage": {"inputTokens": 1000, "outputTokens": 100},
+                    "output": {
+                        "message": {
+                            "role": "assistant",
+                            "content": [
+                                {
+                                    "toolUse": {
+                                        "toolUseId": "t1",
+                                        "name": "search_fda_label",
+                                        "input": {"application_number": "NDA215833", "query": "PSMAfore"},
+                                    }
+                                },
+                                {
+                                    "toolUse": {
+                                        "toolUseId": "t2",
+                                        "name": "search_health_canada",
+                                        "input": {"query": "CAAA617B12302", "sponsor": "Novartis"},
+                                    }
+                                },
+                            ],
+                        }
+                    },
+                }
+            return {
+                "usage": {"inputTokens": 1600, "outputTokens": 200},
+                "output": {
+                    "message": {
+                        "role": "assistant",
+                        "content": [
+                            {
+                                "toolUse": {
+                                    "toolUseId": "t3",
+                                    "name": agent.FINAL_TOOL,
+                                    "input": {
+                                        "eu_registry": {
+                                            "status": "Unverified",
+                                            "record_id": "",
+                                            "evidence_quote": "",
+                                            "reason": "no CTIS match",
+                                        },
+                                        "canada_registry": {
+                                            "status": "Verified",
+                                            "record_id": "249517",
+                                            "evidence_quote": "Control=249517 | Protocol=CAAA617B12302",
+                                            "reason": "Protocol and sponsor match",
+                                        },
+                                        "results_paper": {
+                                            "status": "Unverified",
+                                            "pmid": "",
+                                            "met_primary_endpoint": "none",
+                                            "shared_paper": False,
+                                            "evidence_quote": "",
+                                            "reason": "not checked",
+                                        },
+                                        "regulatory_approval": {
+                                            "status": "Verified",
+                                            "us_record_id": "NDA215833",
+                                            "eu_record_id": "",
+                                            "ca_record_id": "",
+                                            "evidence_quote": "PSMAfore (NCT04689828) was a randomized, multicenter",
+                                            "reason": "PLUVICTO label explicitly cites PSMAfore",
+                                            "flags": [],
+                                        },
+                                    },
+                                }
+                            }
+                        ],
+                    }
+                },
+            }
+
+    runner = agent.BedrockRegistryAgent("us.amazon.nova-lite-v1:0", client=FakeBedrock())
+    out = runner.verify("TRIAL: NCT04689828 (PSMAfore)", {"NCT04689828"}, "", executor)
+    assert len(out["trace"]) == 2
+    assert out["result"]["regulatory_approval"]["status"] == "Verified"
+    assert out["result"]["canada_registry"]["status"] == "Verified"
+    assert out["result"]["canada_registry"]["record_id"] == "249517"
+    assert out["usage"] == {"inputTokens": 2600, "outputTokens": 300}
+    assert out["cost_usd"] is not None and out["cost_usd"] > 0
+
+
+def test_score_against_gold():
+    results = {
+        "NCT04689828": {
+            "trace": [],
+            "result": {
+                "regulatory_approval": {"status": "Verified"},
+                "eu_registry": {"status": "Unverified"},
+                "canada_registry": {"status": "Probable"},
+                "guardrail_notes": [],
+            },
+        }
+    }
+    gold = [
+        {"nct_id": "NCT04689828", "drug": "Pluvicto", "approval": "Verified", "eu": "Unverified", "canada": "Probable"}
+    ]
+    score = agent.score_against_gold(results, gold)
+    assert score["totals"] == {"approval": [1, 1], "eu": [1, 1], "canada": [1, 1]}

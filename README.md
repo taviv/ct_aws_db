@@ -92,6 +92,7 @@ scripts/llm_code.py   LLM coding runs and evaluation behind `make llm-eval` / `m
 scripts/coding_accuracy.py  per-chapter precision/recall vs hand labels behind `make coding-accuracy`
 scripts/recruiting_codes.py  LLM-first codes for recruiting US/Canada phase 3 trials, `make recruiting-codes`
 scripts/registry_links.py    Pilot: FDA, Health Canada and EU links, treatment type, drug names, approvals and the PubMed results paper for 10 large company-run phase 3 trials
+scripts/registry_verify.py   Bedrock tool-use verifier for trial-to-registry and trial-to-approval links, scored against the 10-trial gold table (`make registry-verify`)
 scripts/umls_coverage.py  what UMLS would add, behind `make umls-coverage`
 statemachine/         Step Functions definition (ASL)
 template.yaml         SAM template: buckets, functions, state machine, schedule, CloudFront, Athena
