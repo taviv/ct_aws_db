@@ -23,9 +23,7 @@ import urllib.request
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
-sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-import registry_links as rl  # noqa: E402
 from ct_pipeline import publications as pub  # noqa: E402
 from ct_pipeline import registries as reg  # noqa: E402
 from ct_pipeline import registry_agent as agent  # noqa: E402
@@ -33,6 +31,9 @@ from ct_pipeline import treatments  # noqa: E402
 from ct_pipeline.drug_names import DrugNames, read_substances  # noqa: E402
 from ct_pipeline.fetch import API_BASE_URL  # noqa: E402
 from ct_pipeline.reference import http_get  # noqa: E402
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import registry_links as rl  # noqa: E402
 
 GOLD_10 = [
     {
