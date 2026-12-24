@@ -1,0 +1,64 @@
+{
+  "Comment": "Phase 3 regulatory & publication linking: repeat time-boxed RegistryFunction passes while making progress, then publish Parquet tables with ReferenceFunction",
+  "StartAt": "RegistryPass",
+  "States": {
+    "RegistryPass": {
+      "Type": "Task",
+      "Resource": "arn:aws:states:::lambda:invoke",
+      "Parameters": {
+        "FunctionName": "${RegistryFunctionArn}",
+        "Payload": {
+          "model.$": "$.model",
+          "phases.$": "$.phases",
+          "limit.$": "$.limit",
+          "completed_only.$": "$.completed_only",
+          "include_all.$": "$.include_all"
+        }
+      },
+      "ResultSelector": {
+        "complete.$": "$.Payload.complete",
+        "processed.$": "$.Payload.processed",
+        "remaining.$": "$.Payload.remaining"
+      },
+      "ResultPath": "$.last",
+      "Retry": [
+        {
+          "ErrorEquals": ["Lambda.ServiceException", "Lambda.AWSLambdaException", "Lambda.SdkClientException", "Lambda.TooManyRequestsException", "Sandbox.Timedout"],
+          "IntervalSeconds": 30, "MaxAttempts": 3, "BackoffRate": 2
+        }
+      ],
+      "Next": "MoreToLink"
+    },
+    "MoreToLink": {
+      "Type": "Choice",
+      "Comment": "Another pass while the last one stopped at its time limit but still processed studies",
+      "Choices": [
+        {
+          "And": [
+            { "Variable": "$.last.complete", "BooleanEquals": false },
+            { "Variable": "$.last.processed", "NumericGreaterThan": 0 }
+          ],
+          "Next": "RegistryPass"
+        },
+        { "Variable": "$.publish", "BooleanEquals": false, "Next": "Done" }
+      ],
+      "Default": "Publish"
+    },
+    "Publish": {
+      "Type": "Task",
+      "Comment": "Publish study_registry_links, study_approval_links, and study_drug_products into curated/CURRENT.json and Glue",
+      "Resource": "arn:aws:states:::lambda:invoke",
+      "Parameters": { "FunctionName": "${ReferenceFunctionArn}", "Payload": {} },
+      "ResultSelector": { "reference_version.$": "$.Payload.reference_version" },
+      "ResultPath": "$.published",
+      "Retry": [
+        {
+          "ErrorEquals": ["Lambda.ServiceException", "Lambda.AWSLambdaException", "Lambda.SdkClientException", "Lambda.TooManyRequestsException"],
+          "IntervalSeconds": 30, "MaxAttempts": 3, "BackoffRate": 2
+        }
+      ],
+      "Next": "Done"
+    },
+    "Done": { "Type": "Succeed" }
+  }
+}

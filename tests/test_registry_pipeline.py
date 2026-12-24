@@ -1,0 +1,264 @@
+import json
+
+from ct_pipeline import build, transform
+from ct_pipeline import registry_agent as agent
+from ct_pipeline import registry_pipeline as rp
+from ct_pipeline.config import CURRENT_KEY, STAGING_PREFIX, Settings
+from ct_pipeline.db import connect
+from ct_pipeline.drug_names import DrugNames
+from ct_pipeline.storage import LocalStore
+
+
+def _make_snapshot(tmp_path):
+    """Build a minimal local DuckDB/Parquet snapshot with 1 completed Phase 3, 1 recruiting Phase 3, 1 Phase 1."""
+    raw_studies = [
+        {
+            "hasResults": True,
+            "protocolSection": {
+                "identificationModule": {
+                    "nctId": "NCT04689828",
+                    "briefTitle": "PSMAfore Phase 3 Study",
+                    "officialTitle": "PSMAfore: A Phase 3 Study of AAA617 in mCRPC",
+                    "acronym": "PSMAfore",
+                    "orgStudyIdInfo": {"id": "CAAA617B12302"},
+                },
+                "statusModule": {
+                    "overallStatus": "COMPLETED",
+                    "startDateStruct": {"date": "2021-06-01"},
+                    "primaryCompletionDateStruct": {"date": "2023-06-01"},
+                    "completionDateStruct": {"date": "2024-06-01"},
+                },
+                "designModule": {
+                    "studyType": "INTERVENTIONAL",
+                    "phases": ["PHASE3"],
+                    "enrollmentInfo": {"count": 468},
+                },
+                "sponsorCollaboratorsModule": {
+                    "leadSponsor": {"name": "Novartis Pharmaceuticals", "class": "INDUSTRY"},
+                },
+                "conditionsModule": {"conditions": ["Metastatic Castration-resistant Prostate Cancer"]},
+                "armsInterventionsModule": {
+                    "interventions": [
+                        {"type": "DRUG", "name": "AAA617", "description": "Lutetium-177 vipivotide tetraxetan"}
+                    ]
+                },
+                "descriptionModule": {"briefSummary": "Phase 3 randomized study in mCRPC."},
+            },
+        },
+        {
+            "hasResults": False,
+            "protocolSection": {
+                "identificationModule": {
+                    "nctId": "NCT09999999",
+                    "briefTitle": "Ongoing Recruiting Phase 2/3 Study",
+                    "orgStudyIdInfo": {"id": "REC-001"},
+                },
+                "statusModule": {
+                    "overallStatus": "RECRUITING",
+                    "startDateStruct": {"date": "2025-01-01"},
+                },
+                "designModule": {
+                    "studyType": "INTERVENTIONAL",
+                    "phases": ["PHASE2", "PHASE3"],
+                    "enrollmentInfo": {"count": 400},
+                },
+                "sponsorCollaboratorsModule": {
+                    "leadSponsor": {"name": "Acme Bio", "class": "INDUSTRY"},
+                },
+                "conditionsModule": {"conditions": ["Asthma"]},
+                "armsInterventionsModule": {"interventions": [{"type": "DRUG", "name": "ACME-123"}]},
+                "descriptionModule": {"briefSummary": "Recruiting trial."},
+            },
+        },
+        {
+            "hasResults": False,
+            "protocolSection": {
+                "identificationModule": {"nctId": "NCT01111111", "briefTitle": "Phase 1 Study"},
+                "statusModule": {"overallStatus": "COMPLETED"},
+                "designModule": {"studyType": "INTERVENTIONAL", "phases": ["PHASE1"]},
+                "sponsorCollaboratorsModule": {"leadSponsor": {"name": "Uni", "class": "OTHER"}},
+            },
+        },
+    ]
+
+    ndjson = tmp_path / "page_001.ndjson"
+    ndjson.write_text("\n".join(json.dumps(s) for s in raw_studies), encoding="utf-8")
+
+    data_dir = tmp_path / "data"
+    store = LocalStore(data_dir)
+    settings = Settings(
+        data_uri=str(data_dir),
+        site_uri="",
+        query_term="",
+        fields="",
+        page_size=1000,
+        start_year="",
+        glue_database="",
+        keep_snapshots=3,
+        work_dir=str(tmp_path / "work"),
+    )
+
+    con = connect(tmp_path / "twork")
+    try:
+        transform.transform_file(con, ndjson, tmp_path / "staged", "page_001")
+    finally:
+        con.close()
+    for table in transform.TABLES:
+        store.upload(tmp_path / "staged" / f"{table}.parquet", f"{STAGING_PREFIX}run1/{table}/page_001.parquet")
+
+    build.build_snapshot(settings, store, None, "run1", "full", "2026-12-24T00:00:00Z")
+    return settings, store
+
+
+def _fake_sources():
+    hc_rows = [
+        {
+            "Control number": "249517",
+            "Protocol number": "CAAA617B12302",
+            "Official protocol title": "PSMAfore: A Phase 3 Study of AAA617 in mCRPC",
+            "Sponsor": "Novartis Pharmaceuticals",
+            "Treatment": "AAA617",
+            "Trial status": "Ongoing",
+            "Approved": "2021-04-01",
+            "Registry URL": "https://clinicaltrials.gov/study/NCT04689828",
+        }
+    ]
+    from ct_pipeline import registries as reg
+
+    names = DrugNames([], [])
+    return {
+        "hc_rows": hc_rows,
+        "hc": reg.index_health_canada(hc_rows),
+        "labels": {},
+        "names": names,
+        "products": {"FDA": [], "EMA": [], "Health Canada": []},
+        "ema_national": {},
+        "new_uses": {},
+    }
+
+
+def test_needs_bedrock_gating():
+    comp = {"statusModule": {"overallStatus": "COMPLETED"}}
+    recr = {"statusModule": {"overallStatus": "RECRUITING"}}
+    assert rp.needs_bedrock(comp, [{"source": "Health Canada: trial portal"}], []) is True
+    assert rp.needs_bedrock(comp, [], [{"match_us": "own product"}]) is True
+    assert rp.needs_bedrock(comp, [], [{"match_us": "none found"}]) is False
+    assert rp.needs_bedrock(recr, [{"source": "EU: CTIS"}], [{"match_us": "own product"}]) is False
+    assert rp.needs_bedrock(recr, [], [], include_all=True) is True
+
+
+def test_run_registry_pass_and_publish_parquet_tables(tmp_path):
+    settings, store = _make_snapshot(tmp_path)
+    sources = _fake_sources()
+    bedrock_calls = []
+
+    class FakeAgent:
+        def __init__(self, model_id):
+            self.model_id = model_id
+
+        def verify(self, dossier, allowed, corpus, executor):
+            bedrock_calls.append(self.model_id)
+            return {
+                "h": "abc123",
+                "at": "2026-12-24T16:00:00+00:00",
+                "model": self.model_id,
+                "prompt": agent.PROMPT_VERSION,
+                "result": {
+                    "eu_registry": {
+                        "status": "Verified",
+                        "record_id": "2023-507772-50-00",
+                        "evidence_quote": "CTIS names this NCT",
+                        "reason": "matched",
+                    },
+                    "canada_registry": {
+                        "status": "Verified",
+                        "record_id": "249517",
+                        "evidence_quote": "protocol number matches",
+                        "reason": "matched",
+                    },
+                    "results_paper": {
+                        "status": "Verified",
+                        "pmid": "39288781",
+                        "met_primary_endpoint": "yes",
+                        "shared_paper": False,
+                        "evidence_quote": "",
+                        "reason": "Lancet",
+                    },
+                    "regulatory_approval": {
+                        "status": "Verified",
+                        "us_record_id": "NDA215833",
+                        "eu_record_id": "",
+                        "ca_record_id": "",
+                        "evidence_quote": "PSMAfore (NCT04689828)",
+                        "reason": "PLUVICTO label cites PSMAfore",
+                        "flags": [],
+                    },
+                    "guardrail_notes": [],
+                },
+                "trace": [],
+                "usage": {"inputTokens": 2000, "outputTokens": 300},
+                "cost_usd": 0.0002,
+            }
+
+    info1 = rp.run_registry_pass(
+        store=store,
+        work=tmp_path / "rwork1",
+        model_id="us.amazon.nova-lite-v1:0",
+        sources=sources,
+        agent_factory=FakeAgent,
+        fetch_fda_label=lambda app: None,
+        ctis_fetcher=lambda num: None,
+        ctis_searcher=lambda q: [],
+        pubmed_searcher=lambda q: [],
+        secondary_id_fetcher=lambda ids: {"NCT04689828": [{"id": "2023-507772-50-00", "type": "CTIS"}]},
+    )
+    assert info1["studies"] == 2  # PHASE3 + PHASE2/PHASE3 (excludes PHASE1)
+    assert info1["processed"] == 2
+    assert info1["bedrock_calls"] == 1  # only completed trial with candidates
+    assert info1["deterministic_only"] == 1  # recruiting trial skipped Bedrock
+    assert info1["complete"] is True
+    assert len(bedrock_calls) == 1
+
+    # Second pass hits S3 cache with 0 Bedrock calls
+    info2 = rp.run_registry_pass(
+        store=store,
+        work=tmp_path / "rwork2",
+        model_id="us.amazon.nova-lite-v1:0",
+        sources=sources,
+        agent_factory=FakeAgent,
+        secondary_id_fetcher=lambda ids: {},
+    )
+    assert info2["cached"] == 2
+    assert info2["processed"] == 0
+    assert len(bedrock_calls) == 1
+
+    # Recode snapshot publishes all 3 Parquet tables into curated/CURRENT.json
+    recoded = build.recode_snapshot(settings, store, None)
+    for t in rp.REGISTRY_TABLES:
+        assert t in recoded["row_counts"]
+    current = store.get_json(CURRENT_KEY)
+    for t in rp.REGISTRY_TABLES:
+        assert t in current["tables"]
+
+    con = connect(tmp_path / "qwork")
+    try:
+        reg_p = tmp_path / "data" / current["tables"]["study_registry_links"]
+        app_p = tmp_path / "data" / current["tables"]["study_approval_links"]
+        drug_p = tmp_path / "data" / current["tables"]["study_drug_products"]
+
+        reg_rows = con.execute(
+            f"SELECT nct_id, region, record_id, status, verified_by FROM read_parquet('{reg_p}')"
+        ).fetchall()
+        assert ("NCT04689828", "CA", "249517", "Verified", "bedrock") in reg_rows
+        assert ("NCT09999999", "EU", "", "Unverified", "deterministic") in reg_rows
+
+        app_rows = con.execute(
+            f"SELECT nct_id, status, us_record_id, paper_pmid, verified_by FROM read_parquet('{app_p}')"
+        ).fetchall()
+        assert ("NCT04689828", "Verified", "NDA215833", "39288781", "bedrock") in app_rows
+        assert ("NCT09999999", "Unverified", "", "", "deterministic") in app_rows
+
+        drug_cnt = con.execute(f"SELECT count(*) FROM read_parquet('{drug_p}')").fetchone()[0]
+        assert drug_cnt >= 2
+    finally:
+        con.close()

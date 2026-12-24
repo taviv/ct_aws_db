@@ -58,8 +58,10 @@ Core rules (strict):
    - "Possible": no retrieved regulatory document explicitly cites THIS trial, BUT the trial had positive
      results (`met_primary_endpoint = "yes"`) AND the tested drug and studied indication align with an
      approved product (e.g. an approved combination/drug for the same condition, or a positive Phase 3 trial
-     whose approval attribution still requires confirmation). Include flag "approval_predates_trial" if the
-     listed approval predates trial completion, and "shared_paper" if the publication covers multiple NCTs.
+     whose approval attribution still requires confirmation). Always populate `us_record_id`, `eu_record_id`,
+     and/or `ca_record_id` with the matched product ID(s) from the dossier for both "Verified" and "Possible".
+     Include flag "approval_predates_trial" if the listed approval predates trial completion, and
+     "shared_paper" if the publication covers multiple NCTs.
    - "Unverified": the trial failed its primary endpoint (`met_primary_endpoint = "no"`, flag
      "negative_trial"), OR studied only a narrow/regional subpopulation not established as supporting the
      authorization (flag "population_mismatch", e.g. a single-country male cohort for a broadly approved
@@ -252,9 +254,18 @@ TOOLS = [
                             "type": "object",
                             "properties": {
                                 "status": {"type": "string", "enum": list(APPROVAL_STATUSES)},
-                                "us_record_id": {"type": "string", "description": "FDA NDA/BLA or empty string"},
-                                "eu_record_id": {"type": "string", "description": "EMA product number or empty string"},
-                                "ca_record_id": {"type": "string", "description": "Health Canada NOC or empty string"},
+                                "us_record_id": {
+                                    "type": "string",
+                                    "description": "FDA NDA/BLA from dossier (set for Verified and Possible) or empty",
+                                },
+                                "eu_record_id": {
+                                    "type": "string",
+                                    "description": "EMA product ID from dossier (set for Verified and Possible)",
+                                },
+                                "ca_record_id": {
+                                    "type": "string",
+                                    "description": "Health Canada NOC from dossier (set for Verified and Possible)",
+                                },
                                 "evidence_quote": {
                                     "type": "string",
                                     "description": "Verbatim quote from regulatory text (required if Verified)",
