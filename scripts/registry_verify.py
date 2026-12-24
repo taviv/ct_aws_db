@@ -191,7 +191,7 @@ def write_html_report(out: Path, results: dict[str, dict], score: dict | None) -
             f"<td><a href='https://clinicaltrials.gov/study/{e(nct)}' target=_blank>{e(nct)}</a></td>"
             f"<td><b>{e(app['status'])}</b><small>{e(app['us_record_id'])} {e(app['reason'])}</small>"
             + (f"<small>Quote: {e(app['evidence_quote'][:220])}</small>" if app["evidence_quote"] else "")
-            + (f"<small>Flags: {', '.join(app['flags'])}</small>" if app["flags"] else "")
+            + (f"<small>Flags: {e(', '.join(app['flags']))}</small>" if app["flags"] else "")
             + "</td>"
             f"<td><b>{e(eu['status'])}</b><small>{e(eu['record_id'])} — {e(eu['reason'])}</small></td>"
             f"<td><b>{e(ca['status'])}</b><small>{e(ca['record_id'])} — {e(ca['reason'])}</small></td>"
