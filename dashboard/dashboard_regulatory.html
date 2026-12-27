@@ -607,9 +607,11 @@ function renderSummary(s, hasFilters) {
 
   document.getElementById('empty-banner').style.display = (linked === 0 && !hasFilters) ? 'block' : 'none';
 
+  const phaseVal = document.getElementById('f-phase').value;
+  const phaseLabel = phaseVal === 'PHASE3' ? 'Phase 3' : phaseVal === 'PHASE2/PHASE3' ? 'Phase 2/3' : 'Phase 3 & 2/3';
   document.getElementById('c-linked').textContent = fmt(linked);
   document.getElementById('c-linked-sub').textContent = snap
-    ? `${pct(linked, snap)} of ${fmt(snap)} Phase 3 · ${fmt(s.bedrock_verified)} Bedrock / ${fmt(s.deterministic_only)} det.`
+    ? `${pct(linked, snap)} of ${fmt(snap)} ${phaseLabel} · ${fmt(s.bedrock_verified)} Bedrock / ${fmt(s.deterministic_only)} det.`
     : `${fmt(s.bedrock_verified)} Bedrock / ${fmt(s.deterministic_only)} deterministic`;
 
   const euTotal = Number(s.eu_verified || 0) + Number(s.eu_possible || 0);
