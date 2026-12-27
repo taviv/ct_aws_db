@@ -496,6 +496,7 @@ const PAGE_SIZE = 100;
 const charts = {};
 let currentOffset = 0;
 let totalMatched = 0;
+let appliedFilters = {};
 let rightMode = 'trial_approval';
 let groupMode = 'modality';
 let cachedOverlap = [];
@@ -984,11 +985,10 @@ async function loadFilterOptions() {
 }
 
 async function loadTrialsOnly() {
-  const filters = getFilters();
   const statusBar = document.getElementById('status-bar');
   statusBar.innerHTML = '<span class="spinner"></span>Loading page…';
   try {
-    const trials = await apiQuery('regulatory_trials', { ...filters, limit: PAGE_SIZE, offset: currentOffset });
+    const trials = await apiQuery('regulatory_trials', { ...appliedFilters, limit: PAGE_SIZE, offset: currentOffset });
     renderTrialsTable(trials);
     statusBar.textContent = '';
   } catch (err) {
@@ -1009,6 +1009,7 @@ async function applyFilters(resetPage = true) {
   statusBar.innerHTML = '<span class="spinner"></span>Querying snapshot…';
 
   const filters = getFilters();
+  appliedFilters = { ...filters };
   const hasFilters = Object.keys(filters).length > 0;
   try {
     const [summary, agency, overlap, flags, byYear, byMod, byChap, trials] = await Promise.all([
