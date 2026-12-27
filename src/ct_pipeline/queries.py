@@ -396,9 +396,15 @@ REGULATORY_QUERIES = {
             COUNT(*) FILTER (WHERE drug_approved_eu) AS drug_eu,
             COUNT(*) FILTER (WHERE drug_approved_ca) AS drug_ca,
             COUNT(*) FILTER (WHERE paper_pmid <> '' AND paper_status IN ('Verified', 'Possible')) AS paper_linked,
-            COUNT(*) FILTER (WHERE met_primary_endpoint = 'yes') AS endpoint_yes,
-            COUNT(*) FILTER (WHERE met_primary_endpoint = 'no') AS endpoint_no,
-            COUNT(*) FILTER (WHERE met_primary_endpoint = 'unclear') AS endpoint_unclear
+            COUNT(*) FILTER (
+                WHERE paper_pmid <> '' AND paper_status IN ('Verified', 'Possible') AND met_primary_endpoint = 'yes'
+            ) AS endpoint_yes,
+            COUNT(*) FILTER (
+                WHERE paper_pmid <> '' AND paper_status IN ('Verified', 'Possible') AND met_primary_endpoint = 'no'
+            ) AS endpoint_no,
+            COUNT(*) FILTER (
+                WHERE paper_pmid <> '' AND paper_status IN ('Verified', 'Possible') AND met_primary_endpoint = 'unclear'
+            ) AS endpoint_unclear
         FROM r
     """,
     "regulatory_by_agency": """
