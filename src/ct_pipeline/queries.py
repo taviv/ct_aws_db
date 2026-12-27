@@ -292,8 +292,337 @@ DURATION_QUERIES = {
     """,
 }
 
-SINGLE_ROW_QUERIES = {"summary_stats", "duration_summary", "llm_coverage", "healthy_population"}
-ALL_QUERIES = sorted(set(OVERVIEW_QUERIES) | set(DURATION_QUERIES))
+_REGULATORY_CTE = """,
+reg_base AS (
+    SELECT
+        a.nct_id,
+        s.brief_title,
+        s.acronym,
+        s.phase_group,
+        s.overall_status,
+        s.start_date,
+        s.completion_date,
+        s.lead_sponsor_name,
+        s.lead_sponsor_class,
+        s.enrollment_count,
+        a.status AS approval_status,
+        COALESCE(a.us_record_id, '') AS us_record_id,
+        COALESCE(a.eu_record_id, '') AS eu_record_id,
+        COALESCE(a.ca_record_id, '') AS ca_record_id,
+        COALESCE(a.evidence_quote, '') AS approval_quote,
+        COALESCE(a.reason, '') AS approval_reason,
+        COALESCE(a.flags, '') AS approval_flags,
+        COALESCE(a.paper_pmid, '') AS paper_pmid,
+        COALESCE(a.paper_status, 'Unverified') AS paper_status,
+        COALESCE(a.met_primary_endpoint, 'none') AS met_primary_endpoint,
+        COALESCE(a.shared_paper, FALSE) AS shared_paper,
+        COALESCE(a.verified_by, 'deterministic') AS verified_by,
+        COALESCE(a.model, '') AS model,
+        COALESCE(a.prompt_version, '') AS prompt_version,
+        COALESCE(a.verified_at, '') AS verified_at,
+        COALESCE(eu.status, 'Unverified') AS eu_status,
+        COALESCE(eu.source, '') AS eu_source,
+        COALESCE(eu.record_id, '') AS eu_reg_id,
+        COALESCE(eu.match_method, '') AS eu_method,
+        COALESCE(ca.status, 'Unverified') AS ca_status,
+        COALESCE(ca.source, '') AS ca_source,
+        COALESCE(ca.record_id, '') AS ca_reg_id,
+        COALESCE(ca.match_method, '') AS ca_method,
+        COALESCE(d.drug_approved_us, FALSE) AS drug_approved_us,
+        COALESCE(d.drug_approved_eu, FALSE) AS drug_approved_eu,
+        COALESCE(d.drug_approved_ca, FALSE) AS drug_approved_ca,
+        COALESCE(d.own_product_us, FALSE) AS own_product_us,
+        COALESCE(d.own_product_eu, FALSE) AS own_product_eu,
+        COALESCE(d.own_product_ca, FALSE) AS own_product_ca,
+        COALESCE(d.drugs_summary, '') AS drugs_summary,
+        COALESCE(d.modalities, '') AS modalities,
+        COALESCE(d.drug_search, '') AS drug_search
+    FROM study_approval_links a
+    JOIN s USING (nct_id)
+    LEFT JOIN study_registry_links eu ON eu.nct_id = a.nct_id AND eu.region = 'EU'
+    LEFT JOIN study_registry_links ca ON ca.nct_id = a.nct_id AND ca.region = 'CA'
+    LEFT JOIN (
+        SELECT
+            nct_id,
+            bool_or(match_us IN ('own product', 'same drug', 'same drug, other form')) AS drug_approved_us,
+            bool_or(match_eu IN ('own product', 'same drug', 'same drug, other form')) AS drug_approved_eu,
+            bool_or(match_ca IN ('own product', 'same drug', 'same drug, other form')) AS drug_approved_ca,
+            bool_or(match_us = 'own product') AS own_product_us,
+            bool_or(match_eu = 'own product') AS own_product_eu,
+            bool_or(match_ca = 'own product') AS own_product_ca,
+            string_agg(
+                DISTINCT NULLIF(trim(COALESCE(NULLIF(generic_name, ''), name_in_trial)), ''), '; '
+                ORDER BY NULLIF(trim(COALESCE(NULLIF(generic_name, ''), name_in_trial)), '')
+            ) AS drugs_summary,
+            string_agg(
+                DISTINCT NULLIF(trim(treatment_type), ''), '; '
+                ORDER BY NULLIF(trim(treatment_type), '')
+            ) AS modalities,
+            string_agg(
+                concat_ws(' ', name_in_trial, generic_name, company_codes,
+                          brand_us, record_us, brand_eu, record_eu, brand_ca, record_ca),
+                ' '
+            ) AS drug_search
+        FROM study_drug_products
+        GROUP BY nct_id
+    ) d ON d.nct_id = a.nct_id
+),
+r AS (SELECT * FROM reg_base WHERE {where})
+"""
+
+REGULATORY_QUERIES = {
+    "regulatory_summary": """
+        SELECT
+            (SELECT COUNT(*) FROM s WHERE phase_group IN ('PHASE3', 'PHASE2/PHASE3')) AS total_phase3_snapshot,
+            COUNT(*) AS linked_trials,
+            COUNT(*) FILTER (WHERE verified_by = 'bedrock') AS bedrock_verified,
+            COUNT(*) FILTER (WHERE verified_by <> 'bedrock') AS deterministic_only,
+            COUNT(*) FILTER (WHERE eu_status = 'Verified') AS eu_verified,
+            COUNT(*) FILTER (WHERE eu_status = 'Possible') AS eu_possible,
+            COUNT(*) FILTER (WHERE eu_status IN ('Verified', 'Possible') AND eu_source = 'EU: CTIS') AS eu_ctis,
+            COUNT(*) FILTER (
+                WHERE eu_status IN ('Verified', 'Possible') AND eu_source = 'EU: EudraCT register'
+            ) AS eu_eudract,
+            COUNT(*) FILTER (WHERE ca_status = 'Verified') AS ca_verified,
+            COUNT(*) FILTER (WHERE ca_status = 'Possible') AS ca_possible,
+            COUNT(*) FILTER (WHERE approval_status = 'Verified') AS app_verified,
+            COUNT(*) FILTER (WHERE approval_status = 'Possible') AS app_possible,
+            COUNT(*) FILTER (WHERE approval_status = 'Unverified') AS app_unverified,
+            COUNT(*) FILTER (WHERE approval_status IN ('Verified', 'Possible') AND us_record_id <> '') AS app_us,
+            COUNT(*) FILTER (WHERE approval_status IN ('Verified', 'Possible') AND eu_record_id <> '') AS app_eu,
+            COUNT(*) FILTER (WHERE approval_status IN ('Verified', 'Possible') AND ca_record_id <> '') AS app_ca,
+            COUNT(*) FILTER (WHERE drug_approved_us OR drug_approved_eu OR drug_approved_ca) AS drug_any,
+            COUNT(*) FILTER (WHERE drug_approved_us) AS drug_us,
+            COUNT(*) FILTER (WHERE drug_approved_eu) AS drug_eu,
+            COUNT(*) FILTER (WHERE drug_approved_ca) AS drug_ca,
+            COUNT(*) FILTER (WHERE paper_pmid <> '' AND paper_status IN ('Verified', 'Possible')) AS paper_linked,
+            COUNT(*) FILTER (WHERE met_primary_endpoint = 'yes') AS endpoint_yes,
+            COUNT(*) FILTER (WHERE met_primary_endpoint = 'no') AS endpoint_no,
+            COUNT(*) FILTER (WHERE met_primary_endpoint = 'unclear') AS endpoint_unclear
+        FROM r
+    """,
+    "regulatory_by_agency": """
+        SELECT 'EU Registry (CTIS / EudraCT)' AS label,
+               COUNT(*) FILTER (WHERE eu_status = 'Verified') AS tier1,
+               COUNT(*) FILTER (WHERE eu_status = 'Possible') AS tier2,
+               COUNT(*) FILTER (WHERE eu_status NOT IN ('Verified', 'Possible')) AS tier3
+        FROM r
+        UNION ALL
+        SELECT 'Health Canada Registry',
+               COUNT(*) FILTER (WHERE ca_status = 'Verified'),
+               COUNT(*) FILTER (WHERE ca_status = 'Possible'),
+               COUNT(*) FILTER (WHERE ca_status NOT IN ('Verified', 'Possible'))
+        FROM r
+        UNION ALL
+        SELECT 'Trial Approval: FDA (US)',
+               COUNT(*) FILTER (WHERE approval_status = 'Verified' AND us_record_id <> ''),
+               COUNT(*) FILTER (WHERE approval_status = 'Possible' AND us_record_id <> ''),
+               COUNT(*) FILTER (WHERE NOT (approval_status IN ('Verified', 'Possible') AND us_record_id <> ''))
+        FROM r
+        UNION ALL
+        SELECT 'Trial Approval: EMA (EU)',
+               COUNT(*) FILTER (WHERE approval_status = 'Verified' AND eu_record_id <> ''),
+               COUNT(*) FILTER (WHERE approval_status = 'Possible' AND eu_record_id <> ''),
+               COUNT(*) FILTER (WHERE NOT (approval_status IN ('Verified', 'Possible') AND eu_record_id <> ''))
+        FROM r
+        UNION ALL
+        SELECT 'Trial Approval: Health Canada',
+               COUNT(*) FILTER (WHERE approval_status = 'Verified' AND ca_record_id <> ''),
+               COUNT(*) FILTER (WHERE approval_status = 'Possible' AND ca_record_id <> ''),
+               COUNT(*) FILTER (WHERE NOT (approval_status IN ('Verified', 'Possible') AND ca_record_id <> ''))
+        FROM r
+        UNION ALL
+        SELECT 'Drug-Level: FDA (US)',
+               COUNT(*) FILTER (WHERE own_product_us),
+               COUNT(*) FILTER (WHERE drug_approved_us AND NOT own_product_us),
+               COUNT(*) FILTER (WHERE NOT drug_approved_us)
+        FROM r
+        UNION ALL
+        SELECT 'Drug-Level: EMA (EU)',
+               COUNT(*) FILTER (WHERE own_product_eu),
+               COUNT(*) FILTER (WHERE drug_approved_eu AND NOT own_product_eu),
+               COUNT(*) FILTER (WHERE NOT drug_approved_eu)
+        FROM r
+        UNION ALL
+        SELECT 'Drug-Level: Health Canada',
+               COUNT(*) FILTER (WHERE own_product_ca),
+               COUNT(*) FILTER (WHERE drug_approved_ca AND NOT own_product_ca),
+               COUNT(*) FILTER (WHERE NOT drug_approved_ca)
+        FROM r
+    """,
+    "regulatory_overlap": """
+        SELECT scope, combo, COUNT(*) AS count
+        FROM (
+            SELECT 'trial_approval' AS scope,
+                   CASE
+                     WHEN us AND eu AND ca THEN 'US + EU + CA'
+                     WHEN us AND eu THEN 'US + EU'
+                     WHEN us AND ca THEN 'US + CA'
+                     WHEN eu AND ca THEN 'EU + CA'
+                     WHEN us THEN 'US only'
+                     WHEN eu THEN 'EU only'
+                     WHEN ca THEN 'CA only'
+                     ELSE NULL
+                   END AS combo
+            FROM (
+                SELECT (approval_status IN ('Verified', 'Possible') AND us_record_id <> '') AS us,
+                       (approval_status IN ('Verified', 'Possible') AND eu_record_id <> '') AS eu,
+                       (approval_status IN ('Verified', 'Possible') AND ca_record_id <> '') AS ca
+                FROM r
+            )
+            UNION ALL
+            SELECT 'drug_level' AS scope,
+                   CASE
+                     WHEN drug_approved_us AND drug_approved_eu AND drug_approved_ca THEN 'US + EU + CA'
+                     WHEN drug_approved_us AND drug_approved_eu THEN 'US + EU'
+                     WHEN drug_approved_us AND drug_approved_ca THEN 'US + CA'
+                     WHEN drug_approved_eu AND drug_approved_ca THEN 'EU + CA'
+                     WHEN drug_approved_us THEN 'US only'
+                     WHEN drug_approved_eu THEN 'EU only'
+                     WHEN drug_approved_ca THEN 'CA only'
+                     ELSE NULL
+                   END AS combo
+            FROM r
+        ) combos
+        WHERE combo IS NOT NULL
+        GROUP BY 1, 2
+        ORDER BY 1, 3 DESC, 2
+    """,
+    "regulatory_flags": """
+        SELECT trim(flag) AS flag, COUNT(*) AS count
+        FROM r, UNNEST(string_split(r.approval_flags, ',')) AS t(flag)
+        WHERE trim(flag) <> ''
+        GROUP BY 1
+        ORDER BY 2 DESC, 1
+    """,
+    "regulatory_by_year": """
+        SELECT year(completion_date) AS year,
+               COUNT(*) FILTER (WHERE approval_status = 'Verified') AS verified,
+               COUNT(*) FILTER (WHERE approval_status = 'Possible') AS possible,
+               COUNT(*) FILTER (WHERE approval_status = 'Unverified') AS unverified
+        FROM r
+        WHERE completion_date IS NOT NULL
+          AND year(completion_date) BETWEEN 2010 AND year(current_date) + 5
+        GROUP BY 1
+        ORDER BY 1
+    """,
+    "regulatory_by_modality": """
+        SELECT COALESCE(NULLIF(trim(d.treatment_type), ''), 'Unspecified') AS label,
+               COUNT(DISTINCT r.nct_id) AS total,
+               COUNT(DISTINCT r.nct_id) FILTER (WHERE r.approval_status = 'Verified') AS app_verified,
+               COUNT(DISTINCT r.nct_id) FILTER (WHERE r.approval_status = 'Possible') AS app_possible,
+               COUNT(DISTINCT r.nct_id) FILTER (WHERE r.eu_status IN ('Verified', 'Possible')) AS eu_linked,
+               COUNT(DISTINCT r.nct_id) FILTER (WHERE r.ca_status IN ('Verified', 'Possible')) AS ca_linked
+        FROM r
+        JOIN study_drug_products d USING (nct_id)
+        GROUP BY 1
+        ORDER BY 2 DESC, 1
+        LIMIT 12
+    """,
+    "regulatory_by_chapter": f"""
+        SELECT {_ICD10_CHAPTER_LIST}[c.icd10_chapter] AS label,
+               COUNT(DISTINCT r.nct_id) AS total,
+               COUNT(DISTINCT r.nct_id) FILTER (WHERE r.approval_status = 'Verified') AS app_verified,
+               COUNT(DISTINCT r.nct_id) FILTER (WHERE r.approval_status = 'Possible') AS app_possible,
+               COUNT(DISTINCT r.nct_id) FILTER (WHERE r.eu_status IN ('Verified', 'Possible')) AS eu_linked,
+               COUNT(DISTINCT r.nct_id) FILTER (WHERE r.ca_status IN ('Verified', 'Possible')) AS ca_linked
+        FROM r
+        JOIN study_condition_codes c USING (nct_id)
+        WHERE c.code_system = 'ICD10CM' AND c.icd10_chapter BETWEEN 1 AND {len(_ICD10_CHAPTERS)}
+          AND (c.icd10_category IS NULL OR c.icd10_category NOT IN ({_HEALTHY_POPULATION_LIST}))
+        GROUP BY c.icd10_chapter
+        ORDER BY 2 DESC, 1
+        LIMIT 15
+    """,
+    "regulatory_filter_options": """
+        SELECT 'year' AS kind, CAST(year(completion_date) AS VARCHAR) AS value, COUNT(*) AS count
+        FROM reg_base
+        WHERE completion_date IS NOT NULL AND year(completion_date) BETWEEN 2010 AND year(current_date) + 5
+        GROUP BY 2
+        UNION ALL
+        SELECT 'status', COALESCE(overall_status, 'UNKNOWN'), COUNT(*)
+        FROM reg_base
+        GROUP BY 2
+        UNION ALL
+        SELECT 'sponsor_class', COALESCE(lead_sponsor_class, 'UNKNOWN'), COUNT(*)
+        FROM reg_base
+        GROUP BY 2
+        ORDER BY 1, 2
+    """,
+    "regulatory_trials": """
+        SELECT nct_id, brief_title, acronym, phase_group, overall_status,
+               strftime(completion_date, '%Y-%m-%d') AS completion_date,
+               lead_sponsor_name, lead_sponsor_class, enrollment_count,
+               drugs_summary, modalities,
+               eu_status, eu_source, eu_reg_id,
+               ca_status, ca_reg_id,
+               approval_status, us_record_id, eu_record_id, ca_record_id, approval_flags,
+               paper_pmid, paper_status, met_primary_endpoint, shared_paper, verified_by,
+               drug_approved_us, drug_approved_eu, drug_approved_ca
+        FROM r
+        ORDER BY
+            CASE approval_status WHEN 'Verified' THEN 0 WHEN 'Possible' THEN 1 ELSE 2 END,
+            CASE WHEN eu_status = 'Verified' OR ca_status = 'Verified' THEN 0
+                 WHEN eu_status = 'Possible' OR ca_status = 'Possible' THEN 1
+                 ELSE 2 END,
+            completion_date DESC NULLS LAST,
+            nct_id
+        LIMIT {limit} OFFSET {offset}
+    """,
+    "regulatory_trial_evidence": """
+        SELECT a.nct_id,
+               COALESCE(eu.status, 'Unverified') AS eu_status,
+               COALESCE(eu.source, '') AS eu_source,
+               COALESCE(eu.record_id, '') AS eu_record_id,
+               COALESCE(eu.match_method, '') AS eu_method,
+               COALESCE(eu.evidence_quote, '') AS eu_quote,
+               COALESCE(eu.reason, '') AS eu_reason,
+               COALESCE(ca.status, 'Unverified') AS ca_status,
+               COALESCE(ca.source, '') AS ca_source,
+               COALESCE(ca.record_id, '') AS ca_record_id,
+               COALESCE(ca.match_method, '') AS ca_method,
+               COALESCE(ca.evidence_quote, '') AS ca_quote,
+               COALESCE(ca.reason, '') AS ca_reason,
+               a.status AS approval_status,
+               COALESCE(a.us_record_id, '') AS us_record_id,
+               COALESCE(a.eu_record_id, '') AS eu_app_record_id,
+               COALESCE(a.ca_record_id, '') AS ca_app_record_id,
+               COALESCE(a.evidence_quote, '') AS approval_quote,
+               COALESCE(a.reason, '') AS approval_reason,
+               COALESCE(a.flags, '') AS approval_flags,
+               COALESCE(a.paper_pmid, '') AS paper_pmid,
+               COALESCE(a.paper_status, 'Unverified') AS paper_status,
+               COALESCE(a.met_primary_endpoint, 'none') AS met_primary_endpoint,
+               COALESCE(a.shared_paper, FALSE) AS shared_paper,
+               COALESCE(a.verified_by, 'deterministic') AS verified_by,
+               COALESCE(a.model, '') AS model,
+               COALESCE(a.prompt_version, '') AS prompt_version,
+               COALESCE(a.verified_at, '') AS verified_at
+        FROM study_approval_links a
+        LEFT JOIN study_registry_links eu ON eu.nct_id = a.nct_id AND eu.region = 'EU'
+        LEFT JOIN study_registry_links ca ON ca.nct_id = a.nct_id AND ca.region = 'CA'
+        WHERE a.nct_id = ?
+    """,
+    "regulatory_trial_drugs": """
+        SELECT name_in_trial, generic_name, company_codes, treatment_type, acts_on,
+               match_us, brand_us, record_us, approved_us,
+               match_eu, brand_eu, record_eu, approved_eu,
+               match_ca, brand_ca, record_ca, approved_ca
+        FROM study_drug_products
+        WHERE nct_id = ?
+        ORDER BY name_in_trial, generic_name
+    """,
+}
+
+SINGLE_ROW_QUERIES = {
+    "summary_stats",
+    "duration_summary",
+    "llm_coverage",
+    "healthy_population",
+    "regulatory_summary",
+    "regulatory_trial_evidence",
+}
+ALL_QUERIES = sorted(set(OVERVIEW_QUERIES) | set(DURATION_QUERIES) | set(REGULATORY_QUERIES))
 
 
 def _phase_cte(phase):
@@ -318,15 +647,67 @@ def build_duration_where(filters: dict):
     return " AND ".join(clauses), args
 
 
+def build_regulatory_where(filters: dict):
+    clauses, args = ["TRUE"], []
+    if filters.get("year"):
+        clauses.append("year(completion_date) = ?")
+        args.append(int(filters["year"]))
+    if filters.get("status"):
+        clauses.append("overall_status = ?")
+        args.append(str(filters["status"]))
+    if filters.get("sponsor_class"):
+        clauses.append("COALESCE(lead_sponsor_class, 'UNKNOWN') = ?")
+        args.append(str(filters["sponsor_class"]))
+    if filters.get("approval_status"):
+        clauses.append("approval_status = ?")
+        args.append(str(filters["approval_status"]))
+    if filters.get("verified_by"):
+        clauses.append("verified_by = ?")
+        args.append(str(filters["verified_by"]))
+    regulator = (filters.get("regulator") or "").lower()
+    if regulator == "us":
+        clauses.append("((approval_status IN ('Verified', 'Possible') AND us_record_id <> '') OR drug_approved_us)")
+    elif regulator == "eu":
+        clauses.append(
+            "(eu_status IN ('Verified', 'Possible')"
+            " OR (approval_status IN ('Verified', 'Possible') AND eu_record_id <> '')"
+            " OR drug_approved_eu)"
+        )
+    elif regulator == "ca":
+        clauses.append(
+            "(ca_status IN ('Verified', 'Possible')"
+            " OR (approval_status IN ('Verified', 'Possible') AND ca_record_id <> '')"
+            " OR drug_approved_ca)"
+        )
+    if filters.get("search"):
+        clauses.append(
+            "instr(lower(concat_ws(' ', nct_id, brief_title, acronym, lead_sponsor_name, "
+            "eu_reg_id, ca_reg_id, us_record_id, eu_record_id, ca_record_id, drug_search)), lower(?)) > 0"
+        )
+        args.append(str(filters["search"]))
+    return " AND ".join(clauses), args
+
+
 def build_query(name: str, filters: dict = None):
     """Return (sql, params) for a named query, or raise KeyError."""
     filters = filters or {}
+    if name in ("regulatory_trial_evidence", "regulatory_trial_drugs"):
+        return REGULATORY_QUERIES[name], [str(filters.get("nct_id") or "")]
     cte, args = _phase_cte(filters.get("phase"))
     if name in OVERVIEW_QUERIES:
         return cte + OVERVIEW_QUERIES[name], args
     if name in DURATION_QUERIES:
         where, where_args = build_duration_where(filters)
         return cte + DURATION_QUERIES[name].format(where=where), args + where_args
+    if name in REGULATORY_QUERIES:
+        where, where_args = build_regulatory_where(filters)
+        reg_cte = _REGULATORY_CTE.format(where=where)
+        body = REGULATORY_QUERIES[name]
+        if name == "regulatory_trials":
+            limit = max(1, min(200, int(filters.get("limit") or 100)))
+            offset = max(0, int(filters.get("offset") or 0))
+            body = body.format(limit=limit, offset=offset)
+        return cte + reg_cte + body, args + where_args
     raise KeyError(name)
 
 
@@ -339,9 +720,44 @@ _EMPTY_CONDITION_CODES = """
     WHERE false
 """
 
+# Snapshots published before the first registry-publish run have no regulatory linkage tables.
+_EMPTY_REGISTRY_TABLES = (
+    """
+    CREATE VIEW IF NOT EXISTS study_registry_links AS
+    SELECT NULL::VARCHAR AS nct_id, NULL::VARCHAR AS region, NULL::VARCHAR AS source,
+           NULL::VARCHAR AS record_id, NULL::VARCHAR AS status, NULL::VARCHAR AS match_method,
+           NULL::VARCHAR AS evidence_quote, NULL::VARCHAR AS reason, NULL::VARCHAR AS verified_by,
+           NULL::VARCHAR AS model, NULL::VARCHAR AS prompt_version, NULL::VARCHAR AS verified_at
+    WHERE false
+    """,
+    """
+    CREATE VIEW IF NOT EXISTS study_approval_links AS
+    SELECT NULL::VARCHAR AS nct_id, NULL::VARCHAR AS status, NULL::VARCHAR AS us_record_id,
+           NULL::VARCHAR AS eu_record_id, NULL::VARCHAR AS ca_record_id,
+           NULL::VARCHAR AS evidence_quote, NULL::VARCHAR AS reason, NULL::VARCHAR AS flags,
+           NULL::VARCHAR AS paper_pmid, NULL::VARCHAR AS paper_status,
+           NULL::VARCHAR AS met_primary_endpoint, NULL::BOOLEAN AS shared_paper,
+           NULL::VARCHAR AS verified_by, NULL::VARCHAR AS model,
+           NULL::VARCHAR AS prompt_version, NULL::VARCHAR AS verified_at
+    WHERE false
+    """,
+    """
+    CREATE VIEW IF NOT EXISTS study_drug_products AS
+    SELECT NULL::VARCHAR AS nct_id, NULL::VARCHAR AS name_in_trial, NULL::VARCHAR AS generic_name,
+           NULL::VARCHAR AS company_codes, NULL::VARCHAR AS treatment_type, NULL::VARCHAR AS acts_on,
+           NULL::VARCHAR AS match_us, NULL::VARCHAR AS brand_us, NULL::VARCHAR AS record_us,
+           NULL::VARCHAR AS approved_us, NULL::VARCHAR AS match_eu, NULL::VARCHAR AS brand_eu,
+           NULL::VARCHAR AS record_eu, NULL::VARCHAR AS approved_eu, NULL::VARCHAR AS match_ca,
+           NULL::VARCHAR AS brand_ca, NULL::VARCHAR AS record_ca, NULL::VARCHAR AS approved_ca
+    WHERE false
+    """,
+)
+
 
 def run_query(con, name: str, filters: dict = None):
     con.execute(_EMPTY_CONDITION_CODES)
+    for ddl in _EMPTY_REGISTRY_TABLES:
+        con.execute(ddl)
     sql, args = build_query(name, filters)
     cur = con.execute(sql, args)
     cols = [d[0] for d in cur.description]

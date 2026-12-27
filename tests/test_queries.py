@@ -209,3 +209,221 @@ def test_top_conditions_merges_healthy_volunteer_names(settings, store, site_sto
     status, body, _ = call(settings, store, name="top_conditions")
     assert status == 200
     assert body["rows"] == [["Healthy volunteers", 3], ["Healthy Aging", 1]]
+
+
+def test_regulatory_queries_empty_snapshot(snapshot, settings, store):
+    status, body, _ = call(settings, store, name="regulatory_summary")
+    assert status == 200
+    assert body["linked_trials"] == 0
+    assert body["total_phase3_snapshot"] == 2
+    status, body, _ = call(settings, store, name="regulatory_trials")
+    assert status == 200 and body["rows"] == []
+
+
+def test_regulatory_queries_and_filters(settings, store, site_store):
+    from ct_pipeline.registry_pipeline import REGISTRY_CACHE_KEY
+
+    studies = [
+        make_study("NCT100", phases=["PHASE3"], start="2020-01-01", completion="2023-06-01"),
+        make_study("NCT200", phases=["PHASE2", "PHASE3"], start="2019-01-01", completion="2022-05-01"),
+        make_study("NCT300", phases=["PHASE3"], status="RECRUITING", start="2024-01-01", completion="2027-01-01"),
+    ]
+    studies[0]["protocolSection"]["identificationModule"]["acronym"] = "ALPHA-3"
+    studies[0]["protocolSection"]["sponsorCollaboratorsModule"]["leadSponsor"] = {
+        "name": "Novartis",
+        "class": "INDUSTRY",
+    }
+    studies[1]["protocolSection"]["sponsorCollaboratorsModule"]["leadSponsor"] = {
+        "name": "Academic Center",
+        "class": "OTHER",
+    }
+    store.put_bytes("raw/R1/page_0001.ndjson", ndjson(studies))
+    transform_page(settings, store, "R1", "raw/R1/page_0001.ndjson")
+
+    store.put_json(
+        REGISTRY_CACHE_KEY,
+        {
+            "NCT100": {
+                "at": "2026-12-24T00:00:00+00:00",
+                "model": "us.amazon.nova-lite-v1:0",
+                "prompt": "v4",
+                "verified_by": "bedrock",
+                "links": [
+                    {"source": "EU: CTIS", "record_id": "2023-501234-10-00", "method": "nct"},
+                    {"source": "Health Canada: trial portal", "record_id": "249517", "method": "protocol"},
+                ],
+                "drugs": [
+                    {
+                        "name_in_trial": "DrugAlpha",
+                        "generic_name": "alphamab",
+                        "company_codes": "NVS-100",
+                        "treatment_type": "monoclonal antibody",
+                        "acts_on": "PD-1",
+                        "match_us": "own product",
+                        "brand_us": "ALPHAREX",
+                        "record_us": "BLA 761234",
+                        "approved_us": "2024-03-15",
+                        "match_eu": "own product",
+                        "brand_eu": "ALPHAREX",
+                        "record_eu": "EMEA/H/C/005123",
+                        "approved_eu": "2024-07-01",
+                        "match_ca": "own product",
+                        "brand_ca": "ALPHAREX",
+                        "record_ca": "NOC-12345",
+                        "approved_ca": "2024-09-10",
+                    }
+                ],
+                "result": {
+                    "eu_registry": {
+                        "status": "Verified",
+                        "record_id": "2023-501234-10-00",
+                        "evidence_quote": "NCT100 ALPHA-3",
+                        "reason": "Direct CTIS match",
+                    },
+                    "canada_registry": {
+                        "status": "Verified",
+                        "record_id": "249517",
+                        "evidence_quote": "Protocol matches",
+                        "reason": "HC portal match",
+                    },
+                    "regulatory_approval": {
+                        "status": "Verified",
+                        "us_record_id": "BLA 761234",
+                        "eu_record_id": "EMEA/H/C/005123",
+                        "ca_record_id": "",
+                        "evidence_quote": "In ALPHA-3 (NCT100), median OS improved",
+                        "reason": "FDA label cites NCT100 directly",
+                        "flags": [],
+                    },
+                    "results_paper": {
+                        "pmid": "38123456",
+                        "status": "Verified",
+                        "met_primary_endpoint": "yes",
+                        "shared_paper": False,
+                    },
+                },
+            },
+            "NCT200": {
+                "at": "2026-12-24T00:00:00+00:00",
+                "model": "us.amazon.nova-lite-v1:0",
+                "prompt": "v4",
+                "verified_by": "bedrock",
+                "links": [{"source": "EU: EudraCT register", "record_id": "2019-001122-33", "method": "secondary_id"}],
+                "drugs": [
+                    {
+                        "name_in_trial": "DrugBeta",
+                        "generic_name": "betanib",
+                        "treatment_type": "small molecule",
+                        "acts_on": "EGFR",
+                        "match_us": "same drug",
+                        "brand_us": "BETACURE",
+                        "record_us": "NDA 210000",
+                        "approved_us": "2018-01-01",
+                    }
+                ],
+                "result": {
+                    "eu_registry": {
+                        "status": "Possible",
+                        "record_id": "2019-001122-33",
+                        "evidence_quote": "",
+                        "reason": "EudraCT secondary ID",
+                    },
+                    "canada_registry": {"status": "Unverified", "record_id": "", "evidence_quote": "", "reason": ""},
+                    "regulatory_approval": {
+                        "status": "Unverified",
+                        "us_record_id": "",
+                        "eu_record_id": "",
+                        "ca_record_id": "",
+                        "evidence_quote": "",
+                        "reason": "Trial did not meet primary endpoint",
+                        "flags": ["negative_trial", "approval_predates_trial"],
+                    },
+                    "results_paper": {
+                        "pmid": "37000001",
+                        "status": "Verified",
+                        "met_primary_endpoint": "no",
+                        "shared_paper": False,
+                    },
+                },
+            },
+            "NCT300": {
+                "at": "2026-12-24T00:00:00+00:00",
+                "model": "",
+                "prompt": "v4",
+                "verified_by": "deterministic",
+                "links": [],
+                "drugs": [],
+                "result": {
+                    "eu_registry": {"status": "Unverified", "record_id": "", "evidence_quote": "", "reason": ""},
+                    "canada_registry": {"status": "Unverified", "record_id": "", "evidence_quote": "", "reason": ""},
+                    "regulatory_approval": {
+                        "status": "Unverified",
+                        "us_record_id": "",
+                        "eu_record_id": "",
+                        "ca_record_id": "",
+                        "evidence_quote": "",
+                        "reason": "Ongoing study",
+                        "flags": ["missing_evidence"],
+                    },
+                    "results_paper": {
+                        "pmid": "",
+                        "status": "Unverified",
+                        "met_primary_endpoint": "none",
+                        "shared_paper": False,
+                    },
+                },
+            },
+        },
+    )
+
+    build_snapshot(settings, store, site_store, "R1", "full", "2026-12-24T00:00:00+00:00")
+    query_api._state.update(run_id=None, con=None, checked_at=0.0)
+
+    status, summary, _ = call(settings, store, name="regulatory_summary")
+    assert status == 200
+    assert summary["linked_trials"] == 3
+    assert summary["bedrock_verified"] == 2
+    assert summary["deterministic_only"] == 1
+    assert summary["eu_verified"] == 1 and summary["eu_possible"] == 1
+    assert summary["ca_verified"] == 1
+    assert summary["app_verified"] == 1 and summary["app_unverified"] == 2
+    # Drug-level approvals (2 trials) remain distinct from trial-specific approvals (1 trial).
+    assert summary["drug_any"] == 2 and summary["drug_us"] == 2
+    assert summary["paper_linked"] == 2 and summary["endpoint_yes"] == 1 and summary["endpoint_no"] == 1
+
+    # Overlap chart keeps trial_approval vs drug_level separate.
+    _, overlap, _ = call(settings, store, name="regulatory_overlap")
+    assert ["trial_approval", "US + EU", 1] in overlap["rows"]
+    assert ["drug_level", "US + EU + CA", 1] in overlap["rows"]
+    assert ["drug_level", "US only", 1] in overlap["rows"]
+
+    # Flags breakdown.
+    _, flags, _ = call(settings, store, name="regulatory_flags")
+    assert dict(flags["rows"]) == {
+        "approval_predates_trial": 1,
+        "missing_evidence": 1,
+        "negative_trial": 1,
+    }
+
+    # Filter & search + pagination.
+    _, trials, _ = call(settings, store, name="regulatory_trials", search="ALPHAREX")
+    assert [r[0] for r in trials["rows"]] == ["NCT100"]
+
+    _, trials_ca, _ = call(settings, store, name="regulatory_trials", regulator="ca")
+    assert [r[0] for r in trials_ca["rows"]] == ["NCT100"]
+
+    _, trials_det, _ = call(settings, store, name="regulatory_trials", verified_by="deterministic")
+    assert [r[0] for r in trials_det["rows"]] == ["NCT300"]
+
+    _, page2, _ = call(settings, store, name="regulatory_trials", limit="1", offset="1")
+    assert len(page2["rows"]) == 1 and page2["rows"][0][0] == "NCT200"
+
+    # Detail drilldown queries.
+    _, ev, _ = call(settings, store, name="regulatory_trial_evidence", nct_id="NCT100")
+    assert ev["approval_status"] == "Verified" and "ALPHA-3" in ev["approval_quote"]
+    _, drugs, _ = call(settings, store, name="regulatory_trial_drugs", nct_id="NCT100")
+    assert len(drugs["rows"]) == 1 and drugs["rows"][0][1] == "alphamab"
+
+    # SQL injection safety on search param.
+    sql, params = build_query("regulatory_trials", {"search": "x'; DROP TABLE studies; --"})
+    assert "DROP" not in sql and params[-1].startswith("x'")
