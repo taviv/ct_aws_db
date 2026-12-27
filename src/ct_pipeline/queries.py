@@ -373,7 +373,7 @@ r AS (SELECT * FROM reg_base WHERE {where})
 REGULATORY_QUERIES = {
     "regulatory_summary": """
         SELECT
-            (SELECT COUNT(*) FROM s WHERE phase_group IN ('PHASE3', 'PHASE2/PHASE3')) AS total_phase3_snapshot,
+            (SELECT COUNT(*) FROM s) AS total_phase3_snapshot,
             COUNT(*) AS linked_trials,
             COUNT(*) FILTER (WHERE verified_by = 'bedrock') AS bedrock_verified,
             COUNT(*) FILTER (WHERE verified_by <> 'bedrock') AS deterministic_only,
@@ -688,6 +688,9 @@ def build_query(name: str, filters: dict = None):
         where, where_args = build_duration_where(filters)
         return cte + DURATION_QUERIES[name].format(where=where), args + where_args
     if name in REGULATORY_QUERIES:
+        if not filters.get("phase"):
+            cte = "WITH s AS (SELECT * FROM studies WHERE phase_group IN ('PHASE3', 'PHASE2/PHASE3')) "
+            args = []
         where, where_args = build_regulatory_where(filters)
         reg_cte = _REGULATORY_CTE.format(where=where)
         body = REGULATORY_QUERIES[name]
