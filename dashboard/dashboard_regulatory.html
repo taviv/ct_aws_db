@@ -201,6 +201,7 @@
     td { padding: 10px; border-bottom: 1px solid var(--border); vertical-align: top; }
     tr.trial-row { cursor: pointer; transition: background .12s; }
     tr.trial-row:hover td { background: rgba(99,102,241,.07); }
+    tr.trial-row:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
     tr.trial-row.expanded td { background: rgba(99,102,241,.1); }
 
     a.ext-link { color: var(--accent); text-decoration: none; font-weight: 600; }
@@ -821,7 +822,7 @@ function renderTrialsTable(data) {
       : '';
 
     return `
-      <tr class="trial-row" data-nct="${esc(nct)}" onclick="toggleDetail('${esc(nct)}', this)">
+      <tr class="trial-row" data-nct="${esc(nct)}" tabindex="0" role="button" aria-expanded="false" onclick="toggleDetail('${esc(nct)}', this)" onkeydown="if(event.target===this&&(event.key==='Enter'||event.key===' ')){event.preventDefault();toggleDetail('${esc(nct)}',this);}">
         <td>
           <div>
             <a class="ext-link" href="https://clinicaltrials.gov/study/${encodeURIComponent(nct)}" target="_blank" rel="noopener" onclick="event.stopPropagation()">${esc(nct)}</a>
@@ -864,9 +865,11 @@ async function toggleDetail(nct, rowEl) {
   if (existing && existing.classList.contains('detail-row')) {
     existing.remove();
     rowEl.classList.remove('expanded');
+    rowEl.setAttribute('aria-expanded', 'false');
     return;
   }
   rowEl.classList.add('expanded');
+  rowEl.setAttribute('aria-expanded', 'true');
   const detailTr = document.createElement('tr');
   detailTr.className = 'detail-row';
   detailTr.innerHTML = `<td colspan="6"><span class="spinner"></span>Loading evidence and drug-level approvals for ${esc(nct)}…</td>`;
