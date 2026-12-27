@@ -1,7 +1,7 @@
 STACK ?= ct-pipeline
 PY    ?= python3
 
-.PHONY: install test lint fmt validate build deploy dashboards backfill run reference umls-coverage llm-eval llm-code llm-try llm-code-cloud llm-xeval llm-adjudicate llm-status llm-retry condition-stats condition-audit trial-match recruiting-codes coding-accuracy duration-experiments phase3-duration-dataset us-burden verify local serve
+.PHONY: install test lint fmt validate build deploy dashboards backfill run reference umls-coverage llm-eval llm-code llm-try llm-code-cloud llm-xeval llm-adjudicate llm-status llm-retry condition-stats condition-audit trial-match recruiting-codes coding-accuracy duration-experiments phase3-duration-dataset us-burden registry-verify registry-run registry-cloud registry-status registry-publish verify local serve
 
 install:
 	$(PY) -m pip install -r requirements-dev.txt
@@ -140,6 +140,31 @@ llm-status:
 	@test -x .verify-venv/bin/python || $(VERIFY_PY) -m venv .verify-venv
 	@.verify-venv/bin/python -m pip install -q -r src/requirements.txt boto3
 	.verify-venv/bin/python scripts/llm_code.py status --stack $(STACK)
+
+## Verify and score trial-to-registry / trial-to-approval links with Bedrock (MODEL=<id>, or ARGS="--dry-run")
+registry-verify:
+	@test -x .verify-venv/bin/python || $(VERIFY_PY) -m venv .verify-venv
+	@.verify-venv/bin/python -m pip install -q -r src/requirements.txt boto3
+	.verify-venv/bin/python scripts/registry_verify.py $(if $(MODEL),--model "$(MODEL)",) $(ARGS)
+
+## Phase 3 regulatory-linking DuckDB/S3 pipeline (run in CloudShell, or launch resumable AWS Step Functions loop)
+registry-run registry-cloud:
+	@test -n "$(MODEL)" || (echo "Set MODEL=<Bedrock model or inference-profile id>" && exit 1)
+	@test -x .verify-venv/bin/python || $(VERIFY_PY) -m venv .verify-venv
+	@.verify-venv/bin/python -m pip install -q -r src/requirements.txt boto3
+	.verify-venv/bin/python scripts/registry_pipeline.py $(@:registry-%=%) --stack $(STACK) --model "$(MODEL)" $(ARGS)
+
+## Progress of the latest registry-cloud Step Functions execution
+registry-status:
+	@test -x .verify-venv/bin/python || $(VERIFY_PY) -m venv .verify-venv
+	@.verify-venv/bin/python -m pip install -q -r src/requirements.txt boto3
+	.verify-venv/bin/python scripts/registry_pipeline.py status --stack $(STACK)
+
+## Publish study_registry_links, study_approval_links, and study_drug_products into the current snapshot
+registry-publish:
+	@test -x .verify-venv/bin/python || $(VERIFY_PY) -m venv .verify-venv
+	@.verify-venv/bin/python -m pip install -q -r src/requirements.txt boto3
+	.verify-venv/bin/python scripts/registry_pipeline.py publish --stack $(STACK) $(ARGS)
 
 ## Data integrity checks against the live stack (README: "Verifying the data")
 VERIFY_PY := $(shell command -v python$(RUNTIME) || echo $(PY))
