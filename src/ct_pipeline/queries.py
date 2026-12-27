@@ -414,22 +414,10 @@ REGULATORY_QUERIES = {
                COUNT(*) FILTER (WHERE ca_status NOT IN ('Verified', 'Possible'))
         FROM r
         UNION ALL
-        SELECT 'Trial Approval: FDA (US)',
-               COUNT(*) FILTER (WHERE approval_status = 'Verified' AND us_record_id <> ''),
-               COUNT(*) FILTER (WHERE approval_status = 'Possible' AND us_record_id <> ''),
-               COUNT(*) FILTER (WHERE NOT (approval_status IN ('Verified', 'Possible') AND us_record_id <> ''))
-        FROM r
-        UNION ALL
-        SELECT 'Trial Approval: EMA (EU)',
-               COUNT(*) FILTER (WHERE approval_status = 'Verified' AND eu_record_id <> ''),
-               COUNT(*) FILTER (WHERE approval_status = 'Possible' AND eu_record_id <> ''),
-               COUNT(*) FILTER (WHERE NOT (approval_status IN ('Verified', 'Possible') AND eu_record_id <> ''))
-        FROM r
-        UNION ALL
-        SELECT 'Trial Approval: Health Canada',
-               COUNT(*) FILTER (WHERE approval_status = 'Verified' AND ca_record_id <> ''),
-               COUNT(*) FILTER (WHERE approval_status = 'Possible' AND ca_record_id <> ''),
-               COUNT(*) FILTER (WHERE NOT (approval_status IN ('Verified', 'Possible') AND ca_record_id <> ''))
+        SELECT 'Trial-Specific Approval (Any Agency)',
+               COUNT(*) FILTER (WHERE approval_status = 'Verified'),
+               COUNT(*) FILTER (WHERE approval_status = 'Possible'),
+               COUNT(*) FILTER (WHERE approval_status NOT IN ('Verified', 'Possible'))
         FROM r
         UNION ALL
         SELECT 'Drug-Level: FDA (US)',
