@@ -21,7 +21,12 @@ from .storage import Store, open_store
 logger = logging.getLogger(__name__)
 
 API_TABLES = ("studies", "study_locations", "study_conditions", "study_interventions")
-OPTIONAL_API_TABLES = ("study_condition_codes",)  # absent until the first reference build
+OPTIONAL_API_TABLES = (
+    "study_condition_codes",  # absent until the first reference build
+    "study_registry_links",  # absent until the first registry-publish run
+    "study_approval_links",
+    "study_drug_products",
+)
 REFRESH_SECONDS = 300
 HEADERS = {"Content-Type": "application/json", "Cache-Control": "public, max-age=900"}
 
@@ -78,6 +83,15 @@ def parse_request(event: dict):
         "country": params.get("country") or None,
         "multicountry": _bool(params.get("multicountry")),
         "healthy_volunteers": _bool(params.get("healthy_volunteers")),
+        "status": params.get("status") or None,
+        "sponsor_class": params.get("sponsor_class") or None,
+        "regulator": params.get("regulator") or None,
+        "approval_status": params.get("approval_status") or None,
+        "verified_by": params.get("verified_by") or None,
+        "search": params.get("search") or None,
+        "nct_id": params.get("nct_id") or None,
+        "limit": int(params["limit"]) if params.get("limit") else None,
+        "offset": int(params["offset"]) if params.get("offset") is not None and params.get("offset") != "" else None,
     }
     return params.get("name") or "", {k: v for k, v in filters.items() if v is not None}
 
