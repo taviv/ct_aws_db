@@ -542,7 +542,7 @@ function renderRightChart() {
     const order = ['US + EU + CA', 'US + EU', 'US + CA', 'EU + CA', 'US only', 'EU only', 'CA only'];
     const map = {};
     for (const r of (cachedOverlap && cachedOverlap.rows) || []) {
-      if (r[0] === 'trial') map[r[1]] = r[2];
+      if (r[0] === 'trial_approval') map[r[1]] = r[2];
     }
     charts.right = new Chart(document.getElementById('ch-right'), {
       type: 'bar',
