@@ -359,3 +359,119 @@ def test_cache_invalidation_and_publish_filters_excluded_studies(tmp_path):
         assert counts["study_registry_links"] == 2
     finally:
         con.close()
+
+
+def test_build_and_publish_regulatory_approvals(tmp_path):
+    import io
+    import zipfile
+
+    drugsfda = [
+        {
+            "application_number": "NDA218709",
+            "sponsor_name": "X4 PHARMACEUTICALS",
+            "submissions": [
+                {
+                    "submission_type": "ORIG",
+                    "submission_status": "AP",
+                    "submission_status_date": "20250426",
+                    "submission_class_code": "TYPE 1",
+                }
+            ],
+            "products": [
+                {
+                    "brand_name": "XOLREMDI",
+                    "marketing_status": "Prescription",
+                    "active_ingredients": [{"name": "MAVORIXAFOR"}],
+                }
+            ],
+        },
+        {
+            "application_number": "BLA761999",
+            "sponsor_name": "BIO CORP",
+            "submissions": [
+                {
+                    "submission_type": "ORIG",
+                    "submission_status": "AP",
+                    "submission_status_date": "20250601",
+                    "submission_class_code": "UNKNOWN",
+                }
+            ],
+            "products": [{"brand_name": "BIOSIM", "marketing_status": "Prescription", "active_ingredients": []}],
+        },
+        {
+            "application_number": "ANDA099999",
+            "sponsor_name": "GENERIC CO",
+            "submissions": [
+                {"submission_type": "ORIG", "submission_status": "AP", "submission_status_date": "20250101"}
+            ],
+            "products": [],
+        },
+    ]
+    ema = [
+        {
+            "category": "Human",
+            "ema_product_number": "EMEA/H/C/006496",
+            "name_of_medicine": "Xolremdi",
+            "active_substance": "mavorixafor",
+            "marketing_authorisation_date": "15/07/2025",
+            "marketing_authorisation_developer_applicant_holder": "X4 Pharma",
+            "medicine_status": "Authorised",
+            "medicine_url": "https://www.ema.europa.eu/en/medicines/human/EPAR/xolremdi",
+            "generic": "No",
+            "biosimilar": "No",
+        },
+        {
+            "category": "Veterinary",
+            "ema_product_number": "EMEA/V/C/000001",
+            "name_of_medicine": "VetDrug",
+            "marketing_authorisation_date": "01/01/2025",
+        },
+    ]
+    noc_main = [
+        {
+            "noc_number": "38430",
+            "noc_on_submission_type": "New Drug Submission (NDS)",
+            "noc_date": "2025-09-01",
+            "noc_manufacturer_name": "Boehringer",
+        },
+        {
+            "noc_number": "99999",
+            "noc_on_submission_type": "Supplemental New Drug Submission (SNDS)",
+            "noc_date": "2025-09-02",
+            "noc_manufacturer_name": "Other",
+        },
+    ]
+    noc_ing = [{"noc_number": "38430", "noc_pi_medic_ingr_name": "NERANDOMILAST"}]
+    noc_brands = [{"noc_number": "38430", "noc_br_brandname": "JASCAYD"}]
+
+    rows = rp.build_regulatory_approvals_rows(drugsfda, ema, noc_main, noc_ing, noc_brands)
+    assert len(rows) == 4  # 2 FDA (ANDA skipped) + 1 EMA (Vet skipped) + 1 HC (SNDS skipped)
+    by_key = {(r[0], r[2]): r for r in rows}
+    assert by_key[("FDA", "NDA218709")][5] is True  # is_novel (TYPE 1)
+    assert by_key[("FDA", "NDA218709")][10] == 2025
+    assert by_key[("FDA", "BLA761999")][5] is False
+    assert by_key[("EMA", "EMEA/H/C/006496")][5] is True
+    assert by_key[("Health Canada", "38430")][6] == "JASCAYD"
+
+    # Publish via S3/LocalStore cached blobs
+    store = LocalStore(tmp_path / "data")
+    zbuf = io.BytesIO()
+    with zipfile.ZipFile(zbuf, "w") as zf:
+        zf.writestr("drugsfda.json", json.dumps({"results": drugsfda}))
+    src_dir = tmp_path / "src"
+    src_dir.mkdir()
+    (src_dir / "drugsfda.zip").write_bytes(zbuf.getvalue())
+    (src_dir / "ema.json").write_text(json.dumps({"data": ema}))
+    (src_dir / "noc.json").write_text(json.dumps(noc_main))
+    (src_dir / "noc_ingredients.json").write_text(json.dumps(noc_ing))
+    (src_dir / "noc_brands.json").write_text(json.dumps(noc_brands))
+    for name in ("drugsfda.zip", "ema.json", "noc.json", "noc_ingredients.json", "noc_brands.json"):
+        store.upload(src_dir / name, f"{rp.REGISTRY_SOURCES_PREFIX}{name}")
+
+    con = connect(tmp_path / "work")
+    try:
+        n = rp.publish_regulatory_approvals(con, store, tmp_path / "work", tmp_path / "out", allow_download=False)
+        assert n == 4
+        assert (tmp_path / "out" / "regulatory_approvals" / "data.parquet").exists()
+    finally:
+        con.close()

@@ -1,0 +1,666 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Regulatory Approvals → Trials — ClinicalTrials.gov</title>
+<script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.7/dist/chart.umd.min.js"></script>
+<style>
+  :root {
+    --bg: #0f1117;
+    --surface: #1a1d27;
+    --surface2: #222634;
+    --border: #2a2e3d;
+    --text: #e4e6ed;
+    --muted: #8b90a0;
+    --accent: #6c8cff;
+    --green: #34d399;
+    --yellow: #fbbf24;
+    --red: #f87171;
+    --purple: #a78bfa;
+    --cyan: #22d3ee;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body {
+    font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+    background: var(--bg);
+    color: var(--text);
+    line-height: 1.5;
+    padding: 24px 32px;
+    max-width: 1440px;
+    margin: 0 auto;
+  }
+  header {
+    display: flex; justify-content: space-between; align-items: baseline;
+    flex-wrap: wrap; gap: 12px; margin-bottom: 18px;
+    border-bottom: 1px solid var(--border); padding-bottom: 14px;
+  }
+  header h1 { font-size: 24px; font-weight: 600; letter-spacing: -0.3px; }
+  nav { display: flex; gap: 6px; margin-bottom: 20px; flex-wrap: wrap; }
+  nav a {
+    color: var(--muted); text-decoration: none; font-size: 13px; font-weight: 500;
+    padding: 6px 14px; border-radius: 6px; border: 1px solid var(--border);
+    background: var(--surface); transition: all 0.15s;
+  }
+  nav a:hover { color: var(--text); border-color: var(--accent); }
+  nav a.active { color: #fff; background: var(--accent); border-color: var(--accent); }
+  .meta { color: var(--muted); font-size: 13px; }
+  .intro { color: var(--muted); font-size: 13px; margin-bottom: 18px; max-width: 1080px; }
+  .intro strong { color: var(--text); font-weight: 600; }
+
+  .filters {
+    display: flex; flex-wrap: wrap; gap: 12px; align-items: flex-end;
+    background: var(--surface); border: 1px solid var(--border);
+    border-radius: 10px; padding: 14px 18px; margin-bottom: 22px;
+  }
+  .filter-group { display: flex; flex-direction: column; gap: 4px; }
+  .filter-group label {
+    font-size: 11px; text-transform: uppercase; letter-spacing: 0.6px; color: var(--muted);
+  }
+  .check-group {
+    display: flex; align-items: center; gap: 7px; padding: 7px 10px;
+    background: var(--bg); border: 1px solid var(--border); border-radius: 6px;
+    font-size: 13px; cursor: pointer; user-select: none;
+  }
+  .check-group input { accent-color: var(--accent); cursor: pointer; }
+  select, input[type="text"] {
+    background: var(--bg); color: var(--text); border: 1px solid var(--border);
+    border-radius: 6px; padding: 7px 11px; font-size: 13px; outline: none;
+  }
+  select { min-width: 145px; cursor: pointer; }
+  input[type="text"] { min-width: 220px; }
+  select:hover, select:focus, input[type="text"]:hover, input[type="text"]:focus { border-color: var(--accent); }
+  button.btn {
+    background: var(--accent); color: #fff; border: none; border-radius: 6px;
+    padding: 8px 16px; font-size: 13px; font-weight: 500; cursor: pointer;
+  }
+  button.btn:hover { filter: brightness(1.1); }
+  button.btn.secondary { background: transparent; border: 1px solid var(--border); color: var(--muted); }
+  button.btn.secondary:hover { color: var(--text); border-color: var(--muted); }
+  button.btn:disabled { opacity: 0.45; cursor: not-allowed; }
+  .status-msg { color: var(--muted); font-size: 12px; margin-left: auto; align-self: center; }
+
+  .banner {
+    background: rgba(108, 140, 255, 0.1);
+    border: 1px solid rgba(108, 140, 255, 0.35);
+    border-radius: 10px; padding: 16px 20px; margin-bottom: 22px;
+    font-size: 13px; display: none;
+  }
+  .banner strong { color: #fff; }
+  .banner code { background: rgba(0, 0, 0, 0.35); padding: 2px 6px; border-radius: 4px; font-size: 12px; }
+
+  .cards {
+    display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+    gap: 14px; margin-bottom: 22px;
+  }
+  .card { background: var(--surface); border: 1px solid var(--border); border-radius: 10px; padding: 16px 18px; }
+  .card .label { font-size: 11px; text-transform: uppercase; letter-spacing: 0.6px; color: var(--muted); }
+  .card .value { font-size: 26px; font-weight: 700; margin-top: 5px; letter-spacing: -0.4px; }
+  .card .sub { font-size: 12px; color: var(--muted); margin-top: 4px; }
+
+  .grid-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 18px; margin-bottom: 22px; }
+  @media (max-width: 980px) { .grid-2 { grid-template-columns: 1fr; } }
+
+  .panel {
+    background: var(--surface); border: 1px solid var(--border);
+    border-radius: 10px; padding: 18px 20px; margin-bottom: 22px;
+  }
+  .grid-2 .panel { margin-bottom: 0; }
+  .panel-head {
+    display: flex; justify-content: space-between; align-items: flex-start;
+    gap: 12px; flex-wrap: wrap; margin-bottom: 12px;
+  }
+  .panel h2 { font-size: 15px; font-weight: 600; }
+  .panel .subtitle { font-size: 12px; color: var(--muted); margin-top: 2px; }
+  .chart-wrap { position: relative; height: 280px; }
+
+  .table-wrap { overflow-x: auto; }
+  table { width: 100%; border-collapse: collapse; font-size: 13px; }
+  th {
+    text-align: left; color: var(--muted); font-weight: 500; font-size: 11px;
+    text-transform: uppercase; letter-spacing: 0.5px;
+    padding: 9px 10px; border-bottom: 1px solid var(--border); white-space: nowrap;
+  }
+  td { padding: 9px 10px; border-bottom: 1px solid var(--border); vertical-align: top; }
+  tr.app-row { cursor: pointer; transition: background 0.12s; }
+  tr.app-row:hover td { background: rgba(108, 140, 255, 0.06); }
+  tr.app-row.expanded td { background: rgba(108, 140, 255, 0.1); border-bottom-color: transparent; }
+  tr.detail-row td { background: var(--surface2); padding: 14px 18px; border-bottom: 1px solid var(--border); }
+  .expand-btn {
+    background: none; border: none; color: var(--muted); font: inherit;
+    padding: 0 6px 0 0; cursor: pointer; display: inline-flex; align-items: center;
+  }
+  .expand-btn:hover, .expand-btn:focus-visible { color: var(--accent); outline: 1px solid var(--accent); border-radius: 3px; }
+  a.ext-link { color: var(--accent); text-decoration: none; font-weight: 500; }
+  a.ext-link:hover { text-decoration: underline; }
+  .rec-id { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; }
+  .sub-text { font-size: 11px; color: var(--muted); margin-top: 2px; }
+
+  .badge {
+    display: inline-block; font-size: 11px; font-weight: 600;
+    padding: 2px 7px; border-radius: 4px; white-space: nowrap;
+  }
+  .b-verified { background: rgba(52, 211, 153, 0.16); color: var(--green); }
+  .b-possible { background: rgba(251, 191, 36, 0.16); color: var(--yellow); }
+  .b-drug { background: rgba(167, 139, 250, 0.16); color: var(--purple); }
+  .b-unlinked { background: rgba(139, 144, 160, 0.15); color: var(--muted); }
+  .b-novel { background: rgba(34, 211, 238, 0.16); color: var(--cyan); font-size: 10px; margin-left: 4px; }
+
+  .sub-table { width: 100%; border-collapse: collapse; font-size: 12px; margin-top: 8px; background: var(--bg); border-radius: 6px; overflow: hidden; }
+  .sub-table th { font-size: 10px; padding: 6px 8px; background: rgba(255,255,255,0.02); }
+  .sub-table td { padding: 6px 8px; border-bottom: 1px solid var(--border); }
+  .quote {
+    font-size: 11px; color: var(--muted); border-left: 2px solid var(--accent);
+    padding-left: 8px; margin-top: 4px; max-width: 520px;
+  }
+  .pager {
+    display: flex; justify-content: space-between; align-items: center;
+    margin-top: 14px; font-size: 12px; color: var(--muted); flex-wrap: wrap; gap: 10px;
+  }
+  .pager-btns { display: flex; gap: 8px; }
+</style>
+</head>
+<body>
+
+<header>
+  <h1>Regulatory Approvals → Trials</h1>
+  <div class="meta" id="meta-info">Loading live snapshot…</div>
+</header>
+
+<nav>
+  <a href="dashboard.html">Overview</a>
+  <a href="dashboard_duration.html">Study Duration</a>
+  <a href="dashboard_llm.html">LLM Coding</a>
+  <a href="dashboard_eval.html">Coding Eval</a>
+  <a href="dashboard_trials.html">Cancer Trials</a>
+  <a href="dashboard_burden.html">Trials vs Burden</a>
+  <a href="dashboard_regulatory.html">Trials → Approvals</a>
+  <a href="dashboard_approvals.html" class="active">Approvals → Trials</a>
+</nav>
+
+<p class="intro">
+  Starts from the full <strong>FDA (Drugs@FDA NDA/BLA)</strong>, <strong>EMA (EPAR)</strong>, and
+  <strong>Health Canada (NDS)</strong> original drug-approval catalog and links backward to supporting
+  <strong>Phase 3 &amp; Phase 2/3 ClinicalTrials.gov trials</strong>.
+  Unlinked approvals typically reflect 505(b)(2) reformulations, biosimilars, or Phase 1/2 accelerated approvals.
+</p>
+
+<div class="banner" id="empty-banner">
+  <strong>No <code>regulatory_approvals</code> table in this snapshot yet.</strong>
+  Run <code>make registry-publish</code> in CloudShell to publish the full FDA / EMA / Health Canada approval catalog Parquet file.
+</div>
+
+<div class="filters">
+  <div class="filter-group">
+    <label for="f-agency">Agency</label>
+    <select id="f-agency">
+      <option value="">All agencies</option>
+    </select>
+  </div>
+  <div class="filter-group">
+    <label for="f-year">Approval Year</label>
+    <select id="f-year">
+      <option value="">All years</option>
+    </select>
+  </div>
+  <div class="filter-group">
+    <label for="f-type">Application Type</label>
+    <select id="f-type">
+      <option value="">All types</option>
+    </select>
+  </div>
+  <div class="filter-group">
+    <label for="f-tier">Phase 3 Linkage</label>
+    <select id="f-tier">
+      <option value="">All tiers</option>
+      <option value="Verified">Verified Ph3 Link</option>
+      <option value="Possible">Possible Ph3 Link</option>
+      <option value="Drug-Level Only">Drug-Level Match Only</option>
+      <option value="Unlinked">No Ph3 Link</option>
+    </select>
+  </div>
+  <div class="filter-group">
+    <label>&nbsp;</label>
+    <label class="check-group">
+      <input type="checkbox" id="f-novel"> Novel only (Type 1 / New Med)
+    </label>
+  </div>
+  <div class="filter-group">
+    <label for="f-search">Search</label>
+    <input id="f-search" type="text" placeholder="NDA/BLA/EPAR, brand, ingredient, sponsor…">
+  </div>
+  <button class="btn" id="btn-apply">Apply</button>
+  <button class="btn secondary" id="btn-reset">Reset</button>
+  <span class="status-msg" id="status-msg"></span>
+</div>
+
+<div class="cards">
+  <div class="card">
+    <div class="label">Approved Drugs</div>
+    <div class="value" id="c-total">—</div>
+    <div class="sub" id="c-total-sub">—</div>
+  </div>
+  <div class="card">
+    <div class="label">Verified Ph3 Trial Link</div>
+    <div class="value" id="c-verified" style="color:var(--green)">—</div>
+    <div class="sub" id="c-verified-sub">—</div>
+  </div>
+  <div class="card">
+    <div class="label">Possible / Drug-Level Match</div>
+    <div class="value" id="c-partial" style="color:var(--yellow)">—</div>
+    <div class="sub" id="c-partial-sub">—</div>
+  </div>
+  <div class="card">
+    <div class="label">No Ph3 Trial Link</div>
+    <div class="value" id="c-unlinked" style="color:var(--muted)">—</div>
+    <div class="sub" id="c-unlinked-sub">—</div>
+  </div>
+</div>
+
+<div class="grid-2">
+  <div class="panel">
+    <div class="panel-head">
+      <div>
+        <h2>Approvals by Year (Phase 3 Linkage)</h2>
+        <div class="subtitle">Original drug approvals by approval year, segmented by Phase 3 trial linkage</div>
+      </div>
+    </div>
+    <div class="chart-wrap"><canvas id="ch-year"></canvas></div>
+  </div>
+
+  <div class="panel">
+    <div class="panel-head">
+      <div>
+        <h2>Phase 3 Linkage by Approval Class</h2>
+        <div class="subtitle">Novel NMEs &amp; new medicines vs reformulations, biosimilars, and generics</div>
+      </div>
+    </div>
+    <div class="chart-wrap"><canvas id="ch-class"></canvas></div>
+  </div>
+</div>
+
+<div class="panel">
+  <div class="panel-head">
+    <div>
+      <h2>Approved Drugs Explorer</h2>
+      <div class="subtitle">Click any approved drug to inspect the Phase 3 clinical trials linked to it</div>
+    </div>
+    <div class="meta" id="table-count">—</div>
+  </div>
+  <div class="table-wrap">
+    <table>
+      <thead>
+        <tr>
+          <th>Approval ID</th>
+          <th>Brand &amp; Active Ingredient</th>
+          <th>Agency / Class</th>
+          <th>Sponsor</th>
+          <th>Approved</th>
+          <th>Phase 3 Linkage</th>
+        </tr>
+      </thead>
+      <tbody id="app-tbody">
+        <tr><td colspan="6" style="text-align:center;color:var(--muted);padding:24px;">Loading…</td></tr>
+      </tbody>
+    </table>
+  </div>
+  <div class="pager">
+    <span id="pager-info">—</span>
+    <div class="pager-btns">
+      <button class="btn secondary" id="btn-prev" disabled>← Previous</button>
+      <button class="btn secondary" id="btn-next" disabled>Next →</button>
+    </div>
+  </div>
+</div>
+
+<script>
+const API_BASE = '/api/query';
+const PAGE_SIZE = 50;
+const charts = {};
+let currentOffset = 0;
+let totalMatching = 0;
+let appliedFilters = {};
+
+const fmt = n => (n == null ? '—' : Number(n).toLocaleString());
+const pct = (a, b) => (!b ? '0%' : ((a / b) * 100).toFixed(1) + '%');
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({
+  '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
+}[c]));
+
+async function apiQuery(name, filters = {}) {
+  const params = new URLSearchParams({ name });
+  for (const [k, v] of Object.entries(filters)) {
+    if (v !== '' && v !== null && v !== undefined && v !== false) params.set(k, v);
+  }
+  const resp = await fetch(`${API_BASE}?${params.toString()}`);
+  if (!resp.ok) throw new Error(`API ${resp.status}: ${await resp.text()}`);
+  return resp.json();
+}
+
+function getFilters() {
+  return {
+    agency: document.getElementById('f-agency').value,
+    year: document.getElementById('f-year').value,
+    application_type: document.getElementById('f-type').value,
+    link_tier: document.getElementById('f-tier').value,
+    novel_only: document.getElementById('f-novel').checked ? 'true' : '',
+    search: document.getElementById('f-search').value.trim(),
+  };
+}
+
+function tierBadge(tier) {
+  if (tier === 'Verified') return '<span class="badge b-verified">Verified</span>';
+  if (tier === 'Possible') return '<span class="badge b-possible">Possible</span>';
+  if (tier === 'Drug-Level Only') return '<span class="badge b-drug">Drug-Level Only</span>';
+  return '<span class="badge b-unlinked">Unlinked</span>';
+}
+
+function destroyChart(id) {
+  if (charts[id]) { charts[id].destroy(); delete charts[id]; }
+}
+
+const CHART_TICK = { color: '#8b90a0', font: { size: 11 } };
+const CHART_GRID = { color: 'rgba(255,255,255,0.06)' };
+
+function renderSummary(s) {
+  const cat = Number(s.total_catalog || 0);
+  const total = Number(s.total_approvals || 0);
+  totalMatching = total;
+
+  document.getElementById('empty-banner').style.display = cat === 0 ? 'block' : 'none';
+
+  document.getElementById('c-total').textContent = fmt(total);
+  document.getElementById('c-total-sub').textContent =
+    `FDA ${fmt(s.fda_total)} · EMA ${fmt(s.ema_total)} · HC ${fmt(s.ca_total)} (${fmt(s.novel_total)} novel)`;
+
+  document.getElementById('c-verified').textContent = fmt(s.verified);
+  document.getElementById('c-verified-sub').textContent =
+    `${pct(s.verified, total)} of all · Novel drugs: ${fmt(s.novel_verified)}/${fmt(s.novel_total)} (${pct(s.novel_verified, s.novel_total)})`;
+
+  const partial = Number(s.possible || 0) + Number(s.drug_only || 0);
+  document.getElementById('c-partial').textContent = fmt(partial);
+  document.getElementById('c-partial-sub').textContent =
+    `${fmt(s.possible)} Possible · ${fmt(s.drug_only)} Drug-Level only`;
+
+  document.getElementById('c-unlinked').textContent = fmt(s.unlinked);
+  document.getElementById('c-unlinked-sub').textContent =
+    `${pct(s.unlinked, total)} without Phase 3 link (505(b)(2), biosimilars, Ph1/2)`;
+}
+
+function renderYearChart(res) {
+  destroyChart('year');
+  const rows = res.rows || [];
+  charts.year = new Chart(document.getElementById('ch-year'), {
+    type: 'bar',
+    data: {
+      labels: rows.map(r => r[0]),
+      datasets: [
+        { label: 'Verified Ph3', data: rows.map(r => r[1]), backgroundColor: '#34d399' },
+        { label: 'Possible Ph3', data: rows.map(r => r[2]), backgroundColor: '#fbbf24' },
+        { label: 'Drug-Level Only', data: rows.map(r => r[3]), backgroundColor: '#a78bfa' },
+        { label: 'No Ph3 Link', data: rows.map(r => r[4]), backgroundColor: 'rgba(139,144,160,0.22)' },
+      ],
+    },
+    options: {
+      responsive: true,
+      maintainAspectRatio: false,
+      plugins: { legend: { position: 'bottom', labels: { color: '#e4e6ed', boxWidth: 11, font: { size: 11 } } } },
+      scales: {
+        x: { stacked: true, ticks: CHART_TICK, grid: { display: false } },
+        y: { stacked: true, ticks: CHART_TICK, grid: CHART_GRID },
+      },
+    },
+  });
+}
+
+function renderClassChart(res) {
+  destroyChart('cls');
+  const rows = res.rows || [];
+  charts.cls = new Chart(document.getElementById('ch-class'), {
+    type: 'bar',
+    data: {
+      labels: rows.map(r => r[0]),
+      datasets: [
+        { label: 'Verified Ph3', data: rows.map(r => r[1]), backgroundColor: '#34d399' },
+        { label: 'Possible Ph3', data: rows.map(r => r[2]), backgroundColor: '#fbbf24' },
+        { label: 'Drug-Level Only', data: rows.map(r => r[3]), backgroundColor: '#a78bfa' },
+        { label: 'No Ph3 Link', data: rows.map(r => r[4]), backgroundColor: 'rgba(139,144,160,0.22)' },
+      ],
+    },
+    options: {
+      indexAxis: 'y',
+      responsive: true,
+      maintainAspectRatio: false,
+      plugins: { legend: { position: 'bottom', labels: { color: '#e4e6ed', boxWidth: 11, font: { size: 11 } } } },
+      scales: {
+        x: { stacked: true, ticks: CHART_TICK, grid: CHART_GRID },
+        y: { stacked: true, ticks: { color: '#e4e6ed', font: { size: 11 } }, grid: { display: false } },
+      },
+    },
+  });
+}
+
+function renderListTable(res) {
+  const tbody = document.getElementById('app-tbody');
+  const cols = res.columns || [];
+  const rows = res.rows || [];
+  const idx = Object.fromEntries(cols.map((c, i) => [c, i]));
+
+  if (!rows.length) {
+    tbody.innerHTML = '<tr><td colspan="6" style="text-align:center;color:var(--muted);padding:24px;">No approvals match the current filters.</td></tr>';
+    document.getElementById('table-count').textContent = '0 matching approvals';
+    document.getElementById('pager-info').textContent = 'Showing 0 of 0';
+    document.getElementById('btn-prev').disabled = true;
+    document.getElementById('btn-next').disabled = true;
+    return;
+  }
+
+  const start = currentOffset + 1;
+  const end = currentOffset + rows.length;
+  document.getElementById('table-count').textContent = `${fmt(totalMatching)} matching approvals`;
+  document.getElementById('pager-info').textContent = `Showing ${fmt(start)}–${fmt(end)} of ${fmt(totalMatching)}`;
+  document.getElementById('btn-prev').disabled = currentOffset <= 0;
+  document.getElementById('btn-next').disabled = end >= totalMatching;
+
+  tbody.innerHTML = rows.map(r => {
+    const region = r[idx.region];
+    const rid = r[idx.record_id];
+    const url = r[idx.url];
+    const brand = r[idx.brand_name] || '—';
+    const ings = r[idx.active_ingredients] || '';
+    const agency = r[idx.agency];
+    const appType = r[idx.application_type];
+    const subClass = r[idx.submission_class];
+    const isNovel = r[idx.is_novel];
+    const sponsor = r[idx.sponsor] || '—';
+    const dt = r[idx.approval_date] || '—';
+    const tier = r[idx.link_tier];
+    const vCnt = r[idx.verified_trials];
+    const pCnt = r[idx.possible_trials];
+    const dCnt = r[idx.drug_match_trials];
+
+    const counts = [];
+    if (vCnt) counts.push(`${vCnt} verified`);
+    if (pCnt) counts.push(`${pCnt} possible`);
+    if (dCnt) counts.push(`${dCnt} drug-level`);
+
+    const idLink = url
+      ? `<a class="ext-link rec-id" href="${esc(url)}" target="_blank" rel="noopener" onclick="event.stopPropagation()">${esc(rid)}</a>`
+      : `<span class="rec-id">${esc(rid)}</span>`;
+
+    return `<tr class="app-row" onclick="toggleTrials('${esc(region)}', '${esc(rid)}', this)">
+      <td style="white-space:nowrap">
+        <button type="button" class="expand-btn" aria-expanded="false" aria-label="Toggle supporting trials for ${esc(rid)}" onclick="event.stopPropagation(); toggleTrials('${esc(region)}', '${esc(rid)}', this.closest('tr'))">&#9656;</button>
+        ${idLink}
+      </td>
+      <td>
+        <div><strong>${esc(brand.length > 60 ? brand.slice(0, 60) + '…' : brand)}</strong></div>
+        ${ings ? `<div class="sub-text">${esc(ings.length > 85 ? ings.slice(0, 85) + '…' : ings)}</div>` : ''}
+      </td>
+      <td>
+        <div>${esc(agency)} · ${esc(appType)}${isNovel ? '<span class="badge b-novel">Novel</span>' : ''}</div>
+        ${subClass ? `<div class="sub-text">${esc(subClass)}</div>` : ''}
+      </td>
+      <td>${esc(sponsor)}</td>
+      <td style="white-space:nowrap">${esc(dt)}</td>
+      <td>
+        ${tierBadge(tier)}
+        ${counts.length ? `<div class="sub-text">${esc(counts.join(' · '))}</div>` : ''}
+      </td>
+    </tr>`;
+  }).join('');
+}
+
+async function toggleTrials(region, recordId, rowEl) {
+  const existing = rowEl.nextElementSibling;
+  const btn = rowEl.querySelector('.expand-btn');
+  if (existing && existing.classList.contains('detail-row')) {
+    existing.remove();
+    rowEl.classList.remove('expanded');
+    if (btn) { btn.setAttribute('aria-expanded', 'false'); btn.innerHTML = '&#9656;'; }
+    return;
+  }
+  rowEl.classList.add('expanded');
+  if (btn) { btn.setAttribute('aria-expanded', 'true'); btn.innerHTML = '&#9662;'; }
+  const detail = document.createElement('tr');
+  detail.className = 'detail-row';
+  detail.innerHTML = '<td colspan="6" style="color:var(--muted)">Loading linked Phase 3 trials…</td>';
+  rowEl.insertAdjacentElement('afterend', detail);
+
+  try {
+    const res = await apiQuery('approval_supporting_trials', { region, record_id: recordId });
+    const cols = res.columns || [];
+    const rows = res.rows || [];
+    const i = Object.fromEntries(cols.map((c, k) => [c, k]));
+
+    if (!rows.length) {
+      detail.innerHTML = '<td colspan="6" style="color:var(--muted)">No Phase 3 / Phase 2/3 ClinicalTrials.gov trials linked to this approval (common for 505(b)(2) reformulations, biosimilars, or Phase 1/2 accelerated approvals).</td>';
+      return;
+    }
+
+    detail.innerHTML = `<td colspan="6">
+      <div style="font-size:11px;text-transform:uppercase;letter-spacing:0.5px;color:var(--muted)">
+        Linked Phase 3 / Phase 2/3 Trials (${rows.length})
+      </div>
+      <table class="sub-table">
+        <thead><tr>
+          <th>NCT ID</th><th>Trial &amp; Sponsor</th><th>Status / Completed</th><th>Linkage Type</th><th>PubMed</th>
+        </tr></thead>
+        <tbody>
+          ${rows.map(tr => {
+            const nct = tr[i.nct_id];
+            const linkType = tr[i.link_type];
+            const badge = linkType.includes('Verified') ? 'b-verified'
+              : linkType.includes('Possible') ? 'b-possible' : 'b-drug';
+            const quote = tr[i.evidence_quote];
+            const pmid = tr[i.paper_pmid];
+            return `<tr>
+              <td style="white-space:nowrap"><a class="ext-link" href="https://clinicaltrials.gov/study/${encodeURIComponent(nct)}" target="_blank" rel="noopener">${esc(nct)}</a></td>
+              <td>
+                <div>${esc((tr[i.brief_title] || '').slice(0, 110))}${tr[i.acronym] ? ` (${esc(tr[i.acronym])})` : ''}</div>
+                <div class="sub-text">${esc(tr[i.lead_sponsor_name] || '')} · ${esc(tr[i.phase_group] || '')}</div>
+                ${quote ? `<div class="quote">${esc(quote.slice(0, 260))}</div>` : ''}
+              </td>
+              <td style="white-space:nowrap">${esc(tr[i.overall_status] || '')}<br><span class="sub-text">${esc(tr[i.completion_date] || '—')}</span></td>
+              <td><span class="badge ${badge}">${esc(linkType)}</span>${tr[i.match_tier] ? `<div class="sub-text">${esc(tr[i.match_tier])}</div>` : ''}</td>
+              <td style="white-space:nowrap">${pmid ? `<a class="ext-link" href="https://pubmed.ncbi.nlm.nih.gov/${encodeURIComponent(pmid)}/" target="_blank" rel="noopener">PMID ${esc(pmid)}</a>` : '—'}</td>
+            </tr>`;
+          }).join('')}
+        </tbody>
+      </table>
+    </td>`;
+  } catch (err) {
+    detail.innerHTML = `<td colspan="6" style="color:var(--red)">Failed to load supporting trials: ${esc(err.message)}</td>`;
+  }
+}
+
+async function loadListOnly() {
+  const statusEl = document.getElementById('status-msg');
+  statusEl.textContent = 'Loading page…';
+  try {
+    const list = await apiQuery('approvals_list', {
+      ...appliedFilters, limit: PAGE_SIZE, offset: currentOffset
+    });
+    renderListTable(list);
+    statusEl.textContent = '';
+  } catch (err) {
+    statusEl.textContent = `Error: ${err.message}`;
+  }
+}
+
+async function applyFilters(resetPage = true) {
+  if (resetPage) currentOffset = 0;
+  const statusEl = document.getElementById('status-msg');
+  statusEl.textContent = 'Querying snapshot…';
+  appliedFilters = { ...getFilters() };
+  try {
+    const [summary, byYear, byClass, list] = await Promise.all([
+      apiQuery('approvals_summary', appliedFilters),
+      apiQuery('approvals_by_year', appliedFilters),
+      apiQuery('approvals_by_class', appliedFilters),
+      apiQuery('approvals_list', { ...appliedFilters, limit: PAGE_SIZE, offset: currentOffset }),
+    ]);
+    renderSummary(summary);
+    renderYearChart(byYear);
+    renderClassChart(byClass);
+    renderListTable(list);
+    document.getElementById('meta-info').textContent = `Live DuckDB snapshot · ${fmt(summary.total_approvals)} approvals in view`;
+    statusEl.textContent = '';
+  } catch (err) {
+    statusEl.textContent = `Error: ${err.message}`;
+  }
+}
+
+async function init() {
+  try {
+    const opts = await apiQuery('approvals_filter_options');
+    const byKind = { agency: [], year: [], application_type: [] };
+    for (const r of opts.rows || []) {
+      if (byKind[r[0]]) byKind[r[0]].push({ value: r[1], count: r[2] });
+    }
+    const aSel = document.getElementById('f-agency');
+    byKind.agency.sort((a, b) => b.count - a.count).forEach(o => {
+      aSel.add(new Option(`${o.value} (${fmt(o.count)})`, o.value));
+    });
+    const ySel = document.getElementById('f-year');
+    byKind.year.sort((a, b) => Number(b.value) - Number(a.value)).forEach(o => {
+      ySel.add(new Option(`${o.value} (${fmt(o.count)})`, o.value));
+    });
+    const tSel = document.getElementById('f-type');
+    byKind.application_type.sort((a, b) => b.count - a.count).forEach(o => {
+      tSel.add(new Option(`${o.value} (${fmt(o.count)})`, o.value));
+    });
+  } catch (err) {
+    document.getElementById('status-msg').textContent = `Filter load error: ${err.message}`;
+  }
+
+  document.getElementById('btn-apply').addEventListener('click', () => applyFilters(true));
+  document.getElementById('btn-reset').addEventListener('click', () => {
+    ['f-agency', 'f-year', 'f-type', 'f-tier', 'f-search'].forEach(id => {
+      document.getElementById(id).value = '';
+    });
+    document.getElementById('f-novel').checked = false;
+    applyFilters(true);
+  });
+  document.getElementById('f-search').addEventListener('keydown', e => {
+    if (e.key === 'Enter') applyFilters(true);
+  });
+  ['f-agency', 'f-year', 'f-type', 'f-tier', 'f-novel'].forEach(id => {
+    document.getElementById(id).addEventListener('change', () => applyFilters(true));
+  });
+  document.getElementById('btn-prev').addEventListener('click', () => {
+    currentOffset = Math.max(0, currentOffset - PAGE_SIZE);
+    loadListOnly();
+  });
+  document.getElementById('btn-next').addEventListener('click', () => {
+    currentOffset += PAGE_SIZE;
+    loadListOnly();
+  });
+
+  await applyFilters(true);
+}
+
+init();
+</script>
+</body>
+</html>

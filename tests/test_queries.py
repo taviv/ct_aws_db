@@ -424,6 +424,188 @@ def test_regulatory_queries_and_filters(settings, store, site_store):
     _, drugs, _ = call(settings, store, name="regulatory_trial_drugs", nct_id="NCT100")
     assert len(drugs["rows"]) == 1 and drugs["rows"][0][1] == "alphamab"
 
+    # Country filter & cohort-matched denominator.
+    _, sum_us, _ = call(settings, store, name="regulatory_summary", country="United States")
+    assert sum_us["total_phase3_snapshot"] == 3
+    assert sum_us["linked_trials"] == 3
+    _, sum_2023, _ = call(settings, store, name="regulatory_summary", year="2023", country="United States")
+    assert sum_2023["total_phase3_snapshot"] == 1
+    assert sum_2023["linked_trials"] == 1
+    _, sum_us_v, _ = call(
+        settings, store, name="regulatory_summary", country="United States", approval_status="Verified"
+    )
+    assert sum_us_v["total_phase3_snapshot"] == 3
+    assert sum_us_v["linked_trials"] == 1
+
     # SQL injection safety on search param.
     sql, params = build_query("regulatory_trials", {"search": "x'; DROP TABLE studies; --"})
     assert "DROP" not in sql and params[-1].startswith("x'")
+
+
+def test_approval_catalog_queries_empty_and_populated(settings, store, site_store, tmp_path):
+    import io
+    import zipfile
+
+    from ct_pipeline import registry_pipeline as rp
+
+    studies = [
+        make_study("NCT100", phases=["PHASE3"], status="COMPLETED", completion="2024-06-01"),
+        make_study("NCT200", phases=["PHASE3"], status="COMPLETED", completion="2025-02-01"),
+    ]
+    store.put_bytes("raw/R0/page_0001.ndjson", ndjson(studies))
+    transform_page(settings, store, "R0", "raw/R0/page_0001.ndjson")
+    build_snapshot(settings, store, site_store, "R0", "full", "2026-12-24T00:00:00+00:00")
+    query_api._state.update(run_id=None, con=None, checked_at=0.0)
+
+    # Empty snapshot fallback returns 200 with zero catalog rows.
+    status, empty_sum, _ = call(settings, store, name="approvals_summary")
+    assert status == 200
+    assert empty_sum["total_catalog"] == 0 and empty_sum["total_approvals"] == 0
+
+    # Populate registry cache + bulk approval catalog in store.
+    store.put_json(
+        rp.REGISTRY_CACHE_KEY,
+        {
+            "NCT100": {
+                "verified_by": "bedrock",
+                "links": [],
+                "drugs": [
+                    {
+                        "name_in_trial": "DrugA",
+                        "generic_name": "alphamab",
+                        "match_us": "own product",
+                        "brand_us": "ALPHAREX",
+                        "record_us": "BLA761900",
+                        "approved_us": "2025-03-01",
+                    }
+                ],
+                "result": {
+                    "eu_registry": {"status": "Unverified", "record_id": ""},
+                    "canada_registry": {"status": "Unverified", "record_id": ""},
+                    "regulatory_approval": {
+                        "status": "Verified",
+                        "us_record_id": "BLA761900",
+                        "evidence_quote": "FDA label cites NCT100.",
+                        "reason": "Verified",
+                        "flags": [],
+                    },
+                    "results_paper": {"pmid": "39000001", "status": "Verified", "met_primary_endpoint": "yes"},
+                },
+            },
+            "NCT200": {
+                "verified_by": "deterministic",
+                "links": [],
+                "drugs": [
+                    {
+                        "name_in_trial": "DrugB",
+                        "generic_name": "betanib",
+                        "match_us": "same drug",
+                        "brand_us": "BETACURE",
+                        "record_us": "NDA210555",
+                        "approved_us": "2025-08-10",
+                    }
+                ],
+                "result": {
+                    "eu_registry": {"status": "Unverified", "record_id": ""},
+                    "canada_registry": {"status": "Unverified", "record_id": ""},
+                    "regulatory_approval": {"status": "Unverified", "us_record_id": "", "flags": []},
+                    "results_paper": {"pmid": "", "status": "Unverified", "met_primary_endpoint": "none"},
+                },
+            },
+        },
+    )
+    drugsfda = [
+        {
+            "application_number": "BLA761900",
+            "sponsor_name": "ALPHA BIO",
+            "submissions": [
+                {
+                    "submission_type": "ORIG",
+                    "submission_status": "AP",
+                    "submission_status_date": "20250301",
+                    "submission_class_code": "TYPE 1",
+                }
+            ],
+            "products": [
+                {
+                    "brand_name": "ALPHAREX",
+                    "marketing_status": "Prescription",
+                    "active_ingredients": [{"name": "ALPHAMAB"}],
+                }
+            ],
+        },
+        {
+            "application_number": "NDA210555",
+            "sponsor_name": "BETA PHARMA",
+            "submissions": [
+                {
+                    "submission_type": "ORIG",
+                    "submission_status": "AP",
+                    "submission_status_date": "20250810",
+                    "submission_class_code": "TYPE 3",
+                }
+            ],
+            "products": [
+                {
+                    "brand_name": "BETACURE",
+                    "marketing_status": "Prescription",
+                    "active_ingredients": [{"name": "BETANIB"}],
+                }
+            ],
+        },
+        {
+            "application_number": "NDA219999",
+            "sponsor_name": "UNLINKED CO",
+            "submissions": [
+                {
+                    "submission_type": "ORIG",
+                    "submission_status": "AP",
+                    "submission_status_date": "20251101",
+                    "submission_class_code": "TYPE 1",
+                }
+            ],
+            "products": [
+                {
+                    "brand_name": "GAMMAX",
+                    "marketing_status": "Prescription",
+                    "active_ingredients": [{"name": "GAMMA"}],
+                }
+            ],
+        },
+    ]
+    zbuf = io.BytesIO()
+    with zipfile.ZipFile(zbuf, "w") as zf:
+        zf.writestr("drugsfda.json", json.dumps({"results": drugsfda}))
+    zpath = tmp_path / "drugsfda.zip"
+    zpath.write_bytes(zbuf.getvalue())
+    store.upload(zpath, f"{rp.REGISTRY_SOURCES_PREFIX}drugsfda.zip")
+
+    store.put_bytes("raw/R1/page_0001.ndjson", ndjson(studies))
+    transform_page(settings, store, "R1", "raw/R1/page_0001.ndjson")
+    build_snapshot(settings, store, site_store, "R1", "full", "2026-12-25T00:00:00+00:00")
+    query_api._state.update(run_id=None, con=None, checked_at=0.0)
+
+    status, summary, _ = call(settings, store, name="approvals_summary", agency="FDA", year="2025")
+    assert status == 200
+    assert summary["total_catalog"] == 3
+    assert summary["total_approvals"] == 3
+    assert summary["verified"] == 1
+    assert summary["drug_only"] == 1
+    assert summary["unlinked"] == 1
+    assert summary["novel_total"] == 2 and summary["novel_verified"] == 1
+
+    _, novel_list, _ = call(settings, store, name="approvals_list", novel_only="true")
+    assert {r[2] for r in novel_list["rows"]} == {"BLA761900", "NDA219999"}
+
+    _, by_class, _ = call(settings, store, name="approvals_by_class")
+    assert len(by_class["rows"]) == 3
+
+    _, supporting, _ = call(settings, store, name="approval_supporting_trials", region="US", record_id="BLA761900")
+    assert len(supporting["rows"]) == 1
+    assert supporting["rows"][0][0] == "NCT100"
+    assert supporting["rows"][0][7] == "Trial-Specific Verified"
+
+    _, supporting_drug, _ = call(settings, store, name="approval_supporting_trials", region="US", record_id="NDA210555")
+    assert len(supporting_drug["rows"]) == 1
+    assert supporting_drug["rows"][0][0] == "NCT200"
+    assert supporting_drug["rows"][0][7] == "Drug-Level Match"
