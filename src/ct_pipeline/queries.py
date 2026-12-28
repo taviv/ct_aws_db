@@ -643,17 +643,17 @@ ts_agg AS (
     GROUP BY 1, 2
 ),
 drug_links AS (
-    SELECT 'US' AS region, record_us AS record_id, nct_id
+    SELECT 'US' AS region, trim(split_part(record_us, ' (', 1)) AS record_id, nct_id
     FROM study_drug_products JOIN ph3 USING (nct_id)
     WHERE COALESCE(record_us, '') <> ''
       AND match_us IN ('own product', 'same drug', 'same drug, other form')
     UNION ALL
-    SELECT 'EU', record_eu, nct_id
+    SELECT 'EU', trim(split_part(record_eu, ' (', 1)), nct_id
     FROM study_drug_products JOIN ph3 USING (nct_id)
     WHERE COALESCE(record_eu, '') <> ''
       AND match_eu IN ('own product', 'same drug', 'same drug, other form')
     UNION ALL
-    SELECT 'CA', record_ca, nct_id
+    SELECT 'CA', trim(split_part(record_ca, ' (', 1)), nct_id
     FROM study_drug_products JOIN ph3 USING (nct_id)
     WHERE COALESCE(record_ca, '') <> ''
       AND match_ca IN ('own product', 'same drug', 'same drug, other form')
@@ -799,11 +799,11 @@ APPROVAL_CATALOG_QUERIES = {
                    '' AS paper_pmid,
                    'none' AS met_primary_endpoint
             FROM study_drug_products d
-            WHERE (? = 'US' AND d.record_us = ?
+            WHERE (? = 'US' AND trim(split_part(d.record_us, ' (', 1)) = ?
                    AND d.match_us IN ('own product', 'same drug', 'same drug, other form'))
-               OR (? = 'EU' AND d.record_eu = ?
+               OR (? = 'EU' AND trim(split_part(d.record_eu, ' (', 1)) = ?
                    AND d.match_eu IN ('own product', 'same drug', 'same drug, other form'))
-               OR (? = 'CA' AND d.record_ca = ?
+               OR (? = 'CA' AND trim(split_part(d.record_ca, ' (', 1)) = ?
                    AND d.match_ca IN ('own product', 'same drug', 'same drug, other form'))
         ),
         dedup AS (
