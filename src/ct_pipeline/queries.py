@@ -646,14 +646,17 @@ drug_links AS (
     SELECT 'US' AS region, record_us AS record_id, nct_id
     FROM study_drug_products JOIN ph3 USING (nct_id)
     WHERE COALESCE(record_us, '') <> ''
+      AND match_us IN ('own product', 'same drug', 'same drug, other form')
     UNION ALL
     SELECT 'EU', record_eu, nct_id
     FROM study_drug_products JOIN ph3 USING (nct_id)
     WHERE COALESCE(record_eu, '') <> ''
+      AND match_eu IN ('own product', 'same drug', 'same drug, other form')
     UNION ALL
     SELECT 'CA', record_ca, nct_id
     FROM study_drug_products JOIN ph3 USING (nct_id)
     WHERE COALESCE(record_ca, '') <> ''
+      AND match_ca IN ('own product', 'same drug', 'same drug, other form')
 ),
 drug_agg AS (
     SELECT region, record_id, COUNT(DISTINCT nct_id) AS drug_match_trials
@@ -796,9 +799,12 @@ APPROVAL_CATALOG_QUERIES = {
                    '' AS paper_pmid,
                    'none' AS met_primary_endpoint
             FROM study_drug_products d
-            WHERE (? = 'US' AND d.record_us = ?)
-               OR (? = 'EU' AND d.record_eu = ?)
-               OR (? = 'CA' AND d.record_ca = ?)
+            WHERE (? = 'US' AND d.record_us = ?
+                   AND d.match_us IN ('own product', 'same drug', 'same drug, other form'))
+               OR (? = 'EU' AND d.record_eu = ?
+                   AND d.match_eu IN ('own product', 'same drug', 'same drug, other form'))
+               OR (? = 'CA' AND d.record_ca = ?
+                   AND d.match_ca IN ('own product', 'same drug', 'same drug, other form'))
         ),
         dedup AS (
             SELECT * FROM matched
