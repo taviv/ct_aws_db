@@ -48,6 +48,7 @@ FDA_LABEL_PREFIX = "reference/regulatory/fda_labels/"
 DEFAULT_PHASES = ("PHASE3", "PHASE2/PHASE3")
 SNAPSHOT_TABLES = ("studies", "study_text", "study_conditions", "study_interventions", "study_sponsors")
 REGISTRY_TABLES = ("study_registry_links", "study_approval_links", "study_drug_products")
+APPROVAL_CATALOG_TABLE = "regulatory_approvals"
 SAVE_EVERY = 25
 
 HC_PORTAL = "https://recherche-essais-cliniques.canada.ca"
@@ -124,6 +125,21 @@ TABLE_SCHEMAS = {
         ("brand_ca", "VARCHAR"),
         ("record_ca", "VARCHAR"),
         ("approved_ca", "VARCHAR"),
+    ],
+    "regulatory_approvals": [
+        ("agency", "VARCHAR"),
+        ("region", "VARCHAR"),
+        ("record_id", "VARCHAR"),
+        ("application_type", "VARCHAR"),
+        ("submission_class", "VARCHAR"),
+        ("is_novel", "BOOLEAN"),
+        ("brand_name", "VARCHAR"),
+        ("active_ingredients", "VARCHAR"),
+        ("sponsor", "VARCHAR"),
+        ("approval_date", "VARCHAR"),
+        ("approval_year", "INTEGER"),
+        ("marketing_status", "VARCHAR"),
+        ("url", "VARCHAR"),
     ],
 }
 
@@ -938,7 +954,7 @@ def run_registry_pass(
 # ---------------------------------------------------------------- Parquet publishing
 
 
-def _write_table(con, table_name: str, rows: list[tuple], out_dir: Path) -> int:
+def _write_table(con, table_name: str, rows: list[tuple], out_dir: Path, order_by: str = "nct_id") -> int:
     cols = TABLE_SCHEMAS[table_name]
     ddl = ", ".join(f"{name} {dtype}" for name, dtype in cols)
     con.execute(f"CREATE OR REPLACE TEMP TABLE _reg_tmp ({ddl})")
@@ -947,7 +963,7 @@ def _write_table(con, table_name: str, rows: list[tuple], out_dir: Path) -> int:
         con.executemany(f"INSERT INTO _reg_tmp VALUES ({placeholders})", rows)
     out = out_dir / table_name / "data.parquet"
     out.parent.mkdir(parents=True, exist_ok=True)
-    con.execute(f"COPY (SELECT * FROM _reg_tmp ORDER BY nct_id) TO {_q(out)} (FORMAT parquet, COMPRESSION zstd)")
+    con.execute(f"COPY (SELECT * FROM _reg_tmp ORDER BY {order_by}) TO {_q(out)} (FORMAT parquet, COMPRESSION zstd)")
     return len(rows)
 
 
@@ -1068,6 +1084,182 @@ def publish_registry_tables(con, cache_entries: dict[str, dict], out_dir: Path) 
         "study_approval_links": _write_table(con, "study_approval_links", app_rows, out_dir),
         "study_drug_products": _write_table(con, "study_drug_products", drug_rows_out, out_dir),
     }
+
+
+def _year_int(iso: str) -> int | None:
+    if iso and len(iso) >= 4 and iso[:4].isdigit():
+        return int(iso[:4])
+    return None
+
+
+def build_regulatory_approvals_rows(
+    drugsfda_docs: list[dict] | None = None,
+    ema_docs: list[dict] | None = None,
+    noc_main: list[dict] | None = None,
+    noc_ing: list[dict] | None = None,
+    noc_brands: list[dict] | None = None,
+) -> list[tuple]:
+    """Build one catalog row per original drug approval across FDA (NDA/BLA), EMA (EPAR), and Health Canada (NDS)."""
+    rows: list[tuple] = []
+
+    for r in drugsfda_docs or ():
+        number = (r.get("application_number") or "").strip()
+        if not (number.startswith("NDA") or number.startswith("BLA")):
+            continue
+        orig_subs = [
+            s
+            for s in (r.get("submissions") or ())
+            if s.get("submission_type") == "ORIG"
+            and s.get("submission_status") == "AP"
+            and s.get("submission_status_date")
+        ]
+        if not orig_subs:
+            continue
+        earliest = min(orig_subs, key=lambda s: s["submission_status_date"])
+        approved = reg.iso_date(earliest["submission_status_date"])
+        sub_class = (earliest.get("submission_class_code") or "").strip().upper()
+        app_type = "BLA" if number.startswith("BLA") else "NDA"
+        is_novel = sub_class == "TYPE 1"
+        prods = sorted(r.get("products") or (), key=lambda p: p.get("marketing_status") not in reg.ON_MARKET)
+        brands = sorted({(p.get("brand_name") or "").strip() for p in prods if (p.get("brand_name") or "").strip()})
+        ings = sorted(
+            {
+                (i.get("name") or "").strip()
+                for p in prods
+                for i in (p.get("active_ingredients") or ())
+                if (i.get("name") or "").strip()
+            }
+        )
+        mstatus = next(((p.get("marketing_status") or "").strip() for p in prods if p.get("marketing_status")), "")
+        url = "https://www.accessdata.fda.gov/scripts/cder/daf/index.cfm?event=overview.process&ApplNo=" + re.sub(
+            r"\D", "", number
+        )
+        rows.append(
+            (
+                "FDA",
+                "US",
+                number,
+                app_type,
+                sub_class,
+                is_novel,
+                "; ".join(brands),
+                "; ".join(ings),
+                (r.get("sponsor_name") or "").strip(),
+                approved,
+                _year_int(approved),
+                mstatus,
+                url,
+            )
+        )
+
+    for m in ema_docs or ():
+        d = (m.get("marketing_authorisation_date") or "").strip()
+        if m.get("category") != "Human" or not re.fullmatch(r"\d\d/\d\d/\d{4}", d):
+            continue
+        number = (m.get("ema_product_number") or "").strip()
+        if not number:
+            continue
+        approved = f"{d[6:]}-{d[3:5]}-{d[:2]}"
+        is_generic = str(m.get("generic") or "").strip().lower() == "yes"
+        is_biosimilar = str(m.get("biosimilar") or "").strip().lower() == "yes"
+        sub_class = "Biosimilar" if is_biosimilar else ("Generic" if is_generic else "New Medicine")
+        is_novel = not (is_generic or is_biosimilar)
+        ings = "; ".join(sorted({x.strip() for x in (m.get("active_substance") or "").split(";") if x.strip()}))
+        rows.append(
+            (
+                "EMA",
+                "EU",
+                number,
+                "EPAR",
+                sub_class,
+                is_novel,
+                (m.get("name_of_medicine") or "").strip(),
+                ings,
+                (m.get("marketing_authorisation_developer_applicant_holder") or "").strip(),
+                approved,
+                _year_int(approved),
+                (m.get("medicine_status") or "").strip(),
+                (m.get("medicine_url") or "").strip(),
+            )
+        )
+
+    if noc_main:
+        ing_by_noc: dict[str, set[str]] = {}
+        for i in noc_ing or ():
+            num = str(i.get("noc_number") or "").strip()
+            name = (i.get("noc_pi_medic_ingr_name") or "").strip()
+            if num and name:
+                ing_by_noc.setdefault(num, set()).add(name)
+        brand_by_noc: dict[str, set[str]] = {}
+        for b in noc_brands or ():
+            num = str(b.get("noc_number") or "").strip()
+            name = (b.get("noc_br_brandname") or "").strip()
+            if num and name:
+                brand_by_noc.setdefault(num, set()).add(name)
+        seen_noc: set[str] = set()
+        for n in noc_main:
+            if n.get("noc_on_submission_type") != "New Drug Submission (NDS)":
+                continue
+            num = str(n.get("noc_number") or "").strip()
+            if not num or num in seen_noc:
+                continue
+            seen_noc.add(num)
+            approved = (n.get("noc_date") or "").strip()[:10]
+            rows.append(
+                (
+                    "Health Canada",
+                    "CA",
+                    num,
+                    "NDS",
+                    "NDS",
+                    False,
+                    "; ".join(sorted(brand_by_noc.get(num, ()))),
+                    "; ".join(sorted(ing_by_noc.get(num, ()))),
+                    (n.get("noc_manufacturer_name") or "").strip(),
+                    approved,
+                    _year_int(approved),
+                    "",
+                    f"https://health-products.canada.ca/noc-ac/nocInfo?no={num}&lang=eng",
+                )
+            )
+
+    return rows
+
+
+def publish_regulatory_approvals(
+    con,
+    store: Store,
+    work_dir: Path,
+    out_dir: Path,
+    allow_download: bool = False,
+) -> int | None:
+    """Write `regulatory_approvals/data.parquet` from S3-cached (or downloaded) FDA/EMA/HC bulk catalogs.
+
+    Returns the row count written, or `None` if no bulk catalog files are available and `allow_download` is False.
+    """
+    needed = ("drugsfda.zip", "ema.json", "noc.json", "noc_ingredients.json", "noc_brands.json")
+    src_dir = work_dir / "reg_sources"
+
+    def _load(name: str) -> bytes | None:
+        if allow_download:
+            return _s3_cached_bytes(store, src_dir, name, lambda n=name: http_get(BULK_SOURCES[n]))
+        local = src_dir / name
+        if local.exists():
+            return local.read_bytes()
+        return store.get_bytes(f"{REGISTRY_SOURCES_PREFIX}{name}")
+
+    blobs = {name: _load(name) for name in needed}
+    if not any(blobs.values()):
+        return None
+
+    drugsfda_docs = _unzip_json(blobs["drugsfda.zip"])["results"] if blobs["drugsfda.zip"] else []
+    ema_docs = json.loads(blobs["ema.json"])["data"] if blobs["ema.json"] else []
+    noc_main = json.loads(blobs["noc.json"]) if blobs["noc.json"] else []
+    noc_ing = json.loads(blobs["noc_ingredients.json"]) if blobs["noc_ingredients.json"] else []
+    noc_brands = json.loads(blobs["noc_brands.json"]) if blobs["noc_brands.json"] else []
+
+    rows = build_regulatory_approvals_rows(drugsfda_docs, ema_docs, noc_main, noc_ing, noc_brands)
+    return _write_table(con, APPROVAL_CATALOG_TABLE, rows, out_dir, order_by="region, approval_date DESC, record_id")
 
 
 def enrich_studies_generic_names(con, out_dir: Path) -> None:

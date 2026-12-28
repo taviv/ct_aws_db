@@ -26,6 +26,7 @@ OPTIONAL_API_TABLES = (
     "study_registry_links",  # absent until the first registry-publish run
     "study_approval_links",
     "study_drug_products",
+    "regulatory_approvals",  # absent until the first approval-catalog publish
 )
 REFRESH_SECONDS = 300
 HEADERS = {"Content-Type": "application/json", "Cache-Control": "public, max-age=900"}
@@ -90,6 +91,12 @@ def parse_request(event: dict):
         "verified_by": params.get("verified_by") or None,
         "search": params.get("search") or None,
         "nct_id": params.get("nct_id") or None,
+        "agency": params.get("agency") or None,
+        "region": params.get("region") or None,
+        "record_id": params.get("record_id") or None,
+        "application_type": params.get("application_type") or None,
+        "novel_only": _bool(params.get("novel_only")),
+        "link_tier": params.get("link_tier") or None,
         "limit": int(params["limit"]) if params.get("limit") else None,
         "offset": int(params["offset"]) if params.get("offset") is not None and params.get("offset") != "" else None,
     }

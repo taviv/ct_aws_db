@@ -266,10 +266,12 @@ def _publish(settings, store, site_store, con, work: Path, run_id, mode, previou
         derived.extend(DERIVED_TABLES)
 
     from .registry_pipeline import (
+        APPROVAL_CATALOG_TABLE,
         REGISTRY_CACHE_KEY,
         REGISTRY_TABLES,
         enrich_studies_generic_names,
         publish_registry_tables,
+        publish_regulatory_approvals,
     )
 
     reg_cache = store.get_json(REGISTRY_CACHE_KEY)
@@ -278,6 +280,11 @@ def _publish(settings, store, site_store, con, work: Path, run_id, mode, previou
         enrich_studies_generic_names(con, out_dir)
         attach_snapshot(con, out_dir, ("studies",))
         derived.extend(REGISTRY_TABLES)
+
+    approvals_count = publish_regulatory_approvals(con, store, work, out_dir, allow_download=False)
+    if approvals_count is not None:
+        counts[APPROVAL_CATALOG_TABLE] = approvals_count
+        derived.append(APPROVAL_CATALOG_TABLE)
 
     if derived:
         attach_snapshot(con, out_dir, derived)
