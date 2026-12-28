@@ -785,9 +785,12 @@ APPROVAL_CATALOG_QUERIES = {
                    COALESCE(a.paper_pmid, '') AS paper_pmid,
                    COALESCE(a.met_primary_endpoint, 'none') AS met_primary_endpoint
             FROM study_approval_links a
-            WHERE (? = 'US' AND a.us_record_id = ?)
-               OR (? = 'EU' AND a.eu_record_id = ?)
-               OR (? = 'CA' AND a.ca_record_id = ?)
+            WHERE a.status IN ('Verified', 'Possible')
+              AND (
+                  (? = 'US' AND a.us_record_id = ?)
+                  OR (? = 'EU' AND a.eu_record_id = ?)
+                  OR (? = 'CA' AND a.ca_record_id = ?)
+              )
             UNION ALL
             SELECT d.nct_id,
                    'Drug-Level Match' AS link_type,
