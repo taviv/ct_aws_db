@@ -718,7 +718,7 @@ APPROVAL_CATALOG_QUERIES = {
                COUNT(*) FILTER (WHERE link_tier = 'Drug-Level Only') AS drug_only,
                COUNT(*) FILTER (WHERE link_tier = 'Unlinked') AS unlinked
         FROM ap
-        WHERE approval_year BETWEEN 2010 AND year(current_date) + 1
+        WHERE approval_year BETWEEN 1938 AND year(current_date) + 1
         GROUP BY 1
         ORDER BY 1
     """,
@@ -744,7 +744,7 @@ APPROVAL_CATALOG_QUERIES = {
     "approvals_filter_options": """
         SELECT 'year' AS kind, CAST(approval_year AS VARCHAR) AS value, COUNT(*) AS count
         FROM regulatory_approvals
-        WHERE approval_year BETWEEN 2010 AND year(current_date) + 1
+        WHERE approval_year BETWEEN 1938 AND year(current_date) + 1
         GROUP BY 2
         UNION ALL
         SELECT 'agency', agency, COUNT(*)
