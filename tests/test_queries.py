@@ -776,3 +776,35 @@ def test_icd10_chapter_panels_for_regulatory_and_approvals(tmp_path):
         {"queryStringParameters": {"name": "approvals_by_chapter", "icd10_chapter": "2"}}
     )
     assert name == "approvals_by_chapter" and filters == {"icd10_chapter": 2}
+
+
+def test_query_api_structured_telemetry(caplog):
+    event = {
+        "headers": {
+            "X-Forwarded-For": "203.0.113.42, 10.0.0.1",
+            "Referer": "https://trials.dagan-tech.com/dashboard_regulatory.html?utm_source=medium",
+            "User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X) Chrome/131.0",
+        }
+    }
+    with caplog.at_level("INFO", logger=query_api.logger.name):
+        query_api._log_query(
+            event, "regulatory_by_chapter", {"sponsor_class": "INDUSTRY"}, 200, 14.37, {"rows": [1, 2]}
+        )
+
+    record = json.loads(caplog.records[-1].message)
+    assert record["event_type"] == "api_query"
+    assert record["query"] == "regulatory_by_chapter"
+    assert record["filters"] == {"sponsor_class": "INDUSTRY"}
+    assert record["status"] == 200
+    assert record["duration_ms"] == 14.4
+    assert record["rows"] == 2
+    assert record["referer_host"] == "trials.dagan-tech.com"
+    assert record["ua_family"] == "browser"
+    assert len(record["visitor_hash"]) == 12
+    assert "203.0.113.42" not in caplog.records[-1].message
+
+    # Malformed Referer URL must not raise or discard query responses.
+    bad_ref = {"headers": {"Referer": "http://[::1", "X-Forwarded-For": "203.0.113.42"}}
+    meta = query_api._client_meta(bad_ref)
+    assert meta["referer_host"] == ""
+    assert len(meta["visitor_hash"]) == 12

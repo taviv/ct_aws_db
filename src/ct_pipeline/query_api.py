@@ -6,11 +6,16 @@ curated/CURRENT.json changes.
 GET /api/query?name=duration_summary&phase=PHASE2&year=2020&country=Germany&multicountry=true&healthy_volunteers=false
 """
 
+import hashlib
 import json
 import logging
+import os
+import secrets
 import shutil
 import time
+from datetime import datetime, timezone
 from pathlib import Path
+from urllib.parse import urlparse
 
 from .build import attach_snapshot
 from .config import CURRENT_KEY, Settings
@@ -33,6 +38,7 @@ REFRESH_SECONDS = 300
 HEADERS = {"Content-Type": "application/json", "Cache-Control": "public, max-age=900"}
 
 _state = {"run_id": None, "con": None, "checked_at": 0.0}
+_INSTANCE_SALT = secrets.token_hex(16)
 
 
 def _connection(settings: Settings, store: Store):
@@ -110,7 +116,53 @@ def _response(status: int, body, cache: bool = True) -> dict:
     return {"statusCode": status, "headers": headers, "body": json.dumps(body, default=str)}
 
 
+def _client_meta(event: dict) -> dict:
+    """Extract non-PII client metadata (ephemeral hashed IP, referer host, UA family) for usage telemetry."""
+    headers = {str(k).lower(): str(v) for k, v in (event.get("headers") or {}).items()}
+    forwarded = headers.get("x-forwarded-for", "").split(",")[0].strip()
+    source_ip = forwarded or (event.get("requestContext") or {}).get("http", {}).get("sourceIp", "")
+    day = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+    salt = os.environ.get("CT_TELEMETRY_SALT") or _INSTANCE_SALT
+    visitor_hash = hashlib.sha256(f"{day}:{salt}:{source_ip}".encode()).hexdigest()[:12] if source_ip else ""
+
+    referer = headers.get("referer", "")
+    try:
+        referer_host = urlparse(referer).hostname or "" if referer else ""
+    except ValueError:
+        referer_host = ""
+
+    ua = headers.get("user-agent", "").lower()
+    if any(tok in ua for tok in ("bot", "crawler", "spider", "slurp", "headless")):
+        ua_family = "bot"
+    elif any(tok in ua for tok in ("curl", "python", "httpx", "wget", "postman")):
+        ua_family = "script"
+    elif any(tok in ua for tok in ("mozilla", "chrome", "safari", "firefox", "edg")):
+        ua_family = "browser"
+    else:
+        ua_family = "other"
+
+    return {"visitor_hash": visitor_hash, "referer_host": referer_host, "ua_family": ua_family}
+
+
+def _log_query(event: dict, name: str, filters: dict, status: int, duration_ms: float, result=None) -> None:
+    try:
+        row_count = len(result["rows"]) if isinstance(result, dict) and isinstance(result.get("rows"), list) else None
+        payload = {
+            "event_type": "api_query",
+            "query": name,
+            "filters": filters,
+            "status": status,
+            "duration_ms": round(duration_ms, 1),
+            "rows": row_count,
+            **_client_meta(event),
+        }
+        logger.info(json.dumps(payload, default=str, sort_keys=True))
+    except Exception:
+        logger.debug("Query telemetry logging failed", exc_info=True)
+
+
 def handle(event: dict, settings: Settings, store: Store) -> dict:
+    started = time.monotonic()
     try:
         name, filters = parse_request(event)
     except (ValueError, json.JSONDecodeError):
@@ -120,10 +172,13 @@ def handle(event: dict, settings: Settings, store: Store) -> dict:
     try:
         cur = _connection(settings, store).cursor()
         try:
-            return _response(200, run_query(cur, name, filters))
+            result = run_query(cur, name, filters)
         finally:
             cur.close()
+        _log_query(event, name, filters, 200, (time.monotonic() - started) * 1000, result)
+        return _response(200, result)
     except Exception:
+        _log_query(event, name, filters, 500, (time.monotonic() - started) * 1000)
         logger.exception("Query %s failed (filters=%s)", name, filters)
         return _response(500, {"error": "Query failed"}, cache=False)
 

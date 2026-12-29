@@ -49,9 +49,20 @@ Parameters:
     Default: 0
     MinValue: 0
     Description: Reserved concurrency for the query API (0 = none; new AWS accounts often have a total limit of 10, which leaves nothing to reserve).
+  CustomDomainName:
+    Type: String
+    Default: ""
+    Description: Optional custom domain alias for CloudFront (e.g. trials.dagan-tech.com). Requires AcmCertificateArn in us-east-1.
+  AcmCertificateArn:
+    Type: String
+    Default: ""
+    Description: Optional ACM certificate ARN in us-east-1 matching CustomDomainName.
 
 Conditions:
   ReserveQueryConcurrency: !Not [!Equals [!Ref QueryReservedConcurrency, 0]]
+  HasCustomDomain: !And
+    - !Not [!Equals [!Ref CustomDomainName, ""]]
+    - !Not [!Equals [!Ref AcmCertificateArn, ""]]
 
 Globals:
   Function:
@@ -370,6 +381,13 @@ Resources:
         DefaultRootObject: dashboard.html
         HttpVersion: http2and3
         PriceClass: PriceClass_100
+        Aliases: !If [HasCustomDomain, [!Ref CustomDomainName], !Ref AWS::NoValue]
+        ViewerCertificate: !If
+          - HasCustomDomain
+          - AcmCertificateArn: !Ref AcmCertificateArn
+            SslSupportMethod: sni-only
+            MinimumProtocolVersion: TLSv1.2_2021
+          - CloudFrontDefaultCertificate: true
         Origins:
           - Id: site
             DomainName: !GetAtt SiteBucket.RegionalDomainName
@@ -402,7 +420,7 @@ Resources:
 
 Outputs:
   DashboardUrl:
-    Value: !Sub "https://${Distribution.DomainName}/"
+    Value: !If [HasCustomDomain, !Sub "https://${CustomDomainName}/", !Sub "https://${Distribution.DomainName}/"]
   DistributionId:
     Value: !Ref Distribution
   DataBucketName:
