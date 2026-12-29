@@ -113,6 +113,15 @@
   .panel h2 { font-size: 15px; font-weight: 600; }
   .panel .subtitle { font-size: 12px; color: var(--muted); margin-top: 2px; }
   .chart-wrap { position: relative; height: 280px; }
+  .chart-wrap-tall { position: relative; height: 390px; }
+
+  .tabs { display: inline-flex; gap: 4px; background: var(--bg); padding: 3px; border-radius: 7px; border: 1px solid var(--border); }
+  .tab-btn {
+    background: transparent; color: var(--muted); border: none; border-radius: 5px;
+    padding: 4px 10px; font-size: 12px; font-weight: 500; cursor: pointer;
+  }
+  .tab-btn:hover { color: var(--text); }
+  .tab-btn.active { background: var(--accent); color: #fff; }
 
   .table-wrap { overflow-x: auto; }
   table { width: 100%; border-collapse: collapse; font-size: 13px; }
@@ -220,6 +229,12 @@
     </select>
   </div>
   <div class="filter-group">
+    <label for="f-chapter">ICD-10 Chapter</label>
+    <select id="f-chapter">
+      <option value="">All chapters</option>
+    </select>
+  </div>
+  <div class="filter-group">
     <label>&nbsp;</label>
     <label class="check-group">
       <input type="checkbox" id="f-novel"> Novel only (Type 1 / New Med)
@@ -282,6 +297,21 @@
 <div class="panel">
   <div class="panel-head">
     <div>
+      <h2 id="icd-chart-title">Approvals by ICD-10 Condition Chapter &amp; Authority</h2>
+      <div class="subtitle" id="icd-chart-sub">Linked approvals by ICD-10 chapter (inherited from linked ClinicalTrials.gov trials; click any bar to filter)</div>
+    </div>
+    <div class="tabs" id="icd-tabs">
+      <button class="tab-btn active" data-mode="authority">By Authority (Counts)</button>
+      <button class="tab-btn" data-mode="verified_rate">Verified Rate (%) by Authority</button>
+      <button class="tab-btn" data-mode="tier">By Linkage Tier</button>
+    </div>
+  </div>
+  <div class="chart-wrap-tall"><canvas id="ch-icd"></canvas></div>
+</div>
+
+<div class="panel">
+  <div class="panel-head">
+    <div>
       <h2>Approved Drugs Explorer</h2>
       <div class="subtitle">Click any approved drug to inspect the Phase 3 clinical trials linked to it</div>
     </div>
@@ -320,6 +350,8 @@ const charts = {};
 let currentOffset = 0;
 let totalMatching = 0;
 let appliedFilters = {};
+let icdMode = 'authority';
+let cachedByChapter = null;
 
 const fmt = n => (n == null ? '—' : Number(n).toLocaleString());
 const pct = (a, b) => (!b ? '0%' : ((a / b) * 100).toFixed(1) + '%');
@@ -343,6 +375,7 @@ function getFilters() {
     year: document.getElementById('f-year').value,
     application_type: document.getElementById('f-type').value,
     link_tier: document.getElementById('f-tier').value,
+    icd10_chapter: document.getElementById('f-chapter').value,
     novel_only: document.getElementById('f-novel').checked ? 'true' : '',
     search: document.getElementById('f-search').value.trim(),
   };
@@ -588,21 +621,140 @@ async function loadListOnly() {
   }
 }
 
+function renderIcdChart() {
+  destroyChart('icd');
+  const titleEl = document.getElementById('icd-chart-title');
+  const subEl = document.getElementById('icd-chart-sub');
+  const rows = (cachedByChapter && cachedByChapter.rows) || [];
+  const onClick = (_evt, elems) => {
+    if (!elems.length) return;
+    const ch = String(rows[elems[0].index][0]);
+    const sel = document.getElementById('f-chapter');
+    sel.value = sel.value === ch ? '' : ch;
+    applyFilters(true);
+  };
+
+  if (icdMode === 'authority') {
+    titleEl.textContent = 'Linked Approvals by ICD-10 Condition Chapter & Authority';
+    subEl.textContent = 'FDA, EMA, and Health Canada approvals mapped to ICD-10 chapters via linked CT.gov trials (unlinked approvals have no trial ICD-10 codes; click to filter)';
+    charts.icd = new Chart(document.getElementById('ch-icd'), {
+      type: 'bar',
+      data: {
+        labels: rows.map(r => `${r[1]} (n=${fmt(r[2])})`),
+        datasets: [
+          { label: 'FDA', data: rows.map(r => r[3]), verified: rows.map(r => r[4]), backgroundColor: '#5b8def' },
+          { label: 'EMA', data: rows.map(r => r[5]), verified: rows.map(r => r[6]), backgroundColor: '#34d399' },
+          { label: 'Health Canada', data: rows.map(r => r[7]), verified: rows.map(r => r[8]), backgroundColor: '#fbbf24' },
+        ],
+      },
+      options: {
+        indexAxis: 'y',
+        responsive: true,
+        maintainAspectRatio: false,
+        onClick,
+        scales: {
+          x: { ticks: CHART_TICK, grid: CHART_GRID, beginAtZero: true },
+          y: { ticks: CHART_TICK, grid: { display: false } },
+        },
+        plugins: {
+          legend: { position: 'bottom', labels: { color: '#e6e8ef', boxWidth: 12, font: { size: 11 } } },
+          tooltip: {
+            callbacks: {
+              label: ctx => {
+                const v = ctx.dataset.verified[ctx.dataIndex];
+                const tot = ctx.parsed.x;
+                return `${ctx.dataset.label}: ${fmt(tot)} approvals (${fmt(v)} Verified, ${pct(v, tot)})`;
+              },
+            },
+          },
+        },
+      },
+    });
+  } else if (icdMode === 'verified_rate') {
+    titleEl.textContent = 'Verified Trial-Link Rate (%) by ICD-10 Chapter & Authority';
+    subEl.textContent = 'Percent of ICD-10-mapped approvals with a Verified trial-specific link per authority (hover for counts; click to filter)';
+    const rate = (n, d) => (d ? Number(((n / d) * 100).toFixed(1)) : 0);
+    charts.icd = new Chart(document.getElementById('ch-icd'), {
+      type: 'bar',
+      data: {
+        labels: rows.map(r => `${r[1]} (n=${fmt(r[2])})`),
+        datasets: [
+          { label: 'FDA', data: rows.map(r => rate(r[4], r[3])), num: rows.map(r => r[4]), den: rows.map(r => r[3]), backgroundColor: '#5b8def' },
+          { label: 'EMA', data: rows.map(r => rate(r[6], r[5])), num: rows.map(r => r[6]), den: rows.map(r => r[5]), backgroundColor: '#34d399' },
+          { label: 'Health Canada', data: rows.map(r => rate(r[8], r[7])), num: rows.map(r => r[8]), den: rows.map(r => r[7]), backgroundColor: '#fbbf24' },
+        ],
+      },
+      options: {
+        indexAxis: 'y',
+        responsive: true,
+        maintainAspectRatio: false,
+        onClick,
+        scales: {
+          x: { ticks: { ...CHART_TICK, callback: v => v + '%' }, grid: CHART_GRID, beginAtZero: true, max: 100 },
+          y: { ticks: CHART_TICK, grid: { display: false } },
+        },
+        plugins: {
+          legend: { position: 'bottom', labels: { color: '#e6e8ef', boxWidth: 12, font: { size: 11 } } },
+          tooltip: {
+            callbacks: {
+              label: ctx => {
+                const n = ctx.dataset.num[ctx.dataIndex];
+                const d = ctx.dataset.den[ctx.dataIndex];
+                return `${ctx.dataset.label}: ${ctx.parsed.x}% (${fmt(n)} / ${fmt(d)} linked approvals)`;
+              },
+            },
+          },
+        },
+      },
+    });
+  } else {
+    titleEl.textContent = 'Linked Approvals by ICD-10 Chapter & Linkage Tier';
+    subEl.textContent = 'Approvals per ICD-10 chapter segmented by Verified, Possible, and Drug-Level Only trial linkage (click to filter)';
+    charts.icd = new Chart(document.getElementById('ch-icd'), {
+      type: 'bar',
+      data: {
+        labels: rows.map(r => r[1]),
+        datasets: [
+          { label: 'Verified Ph3', data: rows.map(r => r[9]), backgroundColor: '#34d399' },
+          { label: 'Possible Ph3', data: rows.map(r => r[10]), backgroundColor: '#fbbf24' },
+          { label: 'Drug-Level Only', data: rows.map(r => r[11]), backgroundColor: '#a78bfa' },
+        ],
+      },
+      options: {
+        indexAxis: 'y',
+        responsive: true,
+        maintainAspectRatio: false,
+        onClick,
+        scales: {
+          x: { stacked: true, ticks: CHART_TICK, grid: CHART_GRID },
+          y: { stacked: true, ticks: CHART_TICK, grid: { display: false } },
+        },
+        plugins: {
+          legend: { position: 'bottom', labels: { color: '#e6e8ef', boxWidth: 12, font: { size: 11 } } },
+        },
+      },
+    });
+  }
+}
+
 async function applyFilters(resetPage = true) {
   if (resetPage) currentOffset = 0;
   const statusEl = document.getElementById('status-msg');
   statusEl.textContent = 'Querying snapshot…';
   appliedFilters = { ...getFilters() };
   try {
-    const [summary, byYear, byClass, list] = await Promise.all([
+    const [summary, byYear, byClass, byChapter, list] = await Promise.all([
       apiQuery('approvals_summary', appliedFilters),
       apiQuery('approvals_by_year', appliedFilters),
       apiQuery('approvals_by_class', appliedFilters),
+      apiQuery('approvals_by_chapter', appliedFilters),
       apiQuery('approvals_list', { ...appliedFilters, limit: PAGE_SIZE, offset: currentOffset }),
     ]);
+    cachedByChapter = byChapter;
     renderSummary(summary);
     renderYearChart(byYear);
     renderClassChart(byClass);
+    renderIcdChart();
     renderListTable(list);
     document.getElementById('meta-info').textContent = `Live DuckDB snapshot · ${fmt(summary.total_approvals)} approvals in view`;
     statusEl.textContent = '';
@@ -614,7 +766,7 @@ async function applyFilters(resetPage = true) {
 async function init() {
   try {
     const opts = await apiQuery('approvals_filter_options');
-    const byKind = { agency: [], year: [], application_type: [] };
+    const byKind = { agency: [], year: [], application_type: [], icd10_chapter: [] };
     for (const r of opts.rows || []) {
       if (byKind[r[0]]) byKind[r[0]].push({ value: r[1], count: r[2] });
     }
@@ -630,13 +782,18 @@ async function init() {
     byKind.application_type.sort((a, b) => b.count - a.count).forEach(o => {
       tSel.add(new Option(`${o.value} (${fmt(o.count)})`, o.value));
     });
+    const chSel = document.getElementById('f-chapter');
+    byKind.icd10_chapter.sort((a, b) => b.count - a.count).forEach(o => {
+      const [num, ...rest] = String(o.value).split('|');
+      chSel.add(new Option(`${rest.join('|')} (${fmt(o.count)})`, num));
+    });
   } catch (err) {
     document.getElementById('status-msg').textContent = `Filter load error: ${err.message}`;
   }
 
   document.getElementById('btn-apply').addEventListener('click', () => applyFilters(true));
   document.getElementById('btn-reset').addEventListener('click', () => {
-    ['f-agency', 'f-year', 'f-type', 'f-tier', 'f-search'].forEach(id => {
+    ['f-agency', 'f-year', 'f-type', 'f-tier', 'f-chapter', 'f-search'].forEach(id => {
       document.getElementById(id).value = '';
     });
     document.getElementById('f-novel').checked = false;
@@ -645,8 +802,16 @@ async function init() {
   document.getElementById('f-search').addEventListener('keydown', e => {
     if (e.key === 'Enter') applyFilters(true);
   });
-  ['f-agency', 'f-year', 'f-type', 'f-tier', 'f-novel'].forEach(id => {
+  ['f-agency', 'f-year', 'f-type', 'f-tier', 'f-chapter', 'f-novel'].forEach(id => {
     document.getElementById(id).addEventListener('change', () => applyFilters(true));
+  });
+  document.querySelectorAll('#icd-tabs .tab-btn').forEach(btn => {
+    btn.addEventListener('click', () => {
+      document.querySelectorAll('#icd-tabs .tab-btn').forEach(b => b.classList.remove('active'));
+      btn.classList.add('active');
+      icdMode = btn.dataset.mode;
+      renderIcdChart();
+    });
   });
   document.getElementById('btn-prev').addEventListener('click', () => {
     currentOffset = Math.max(0, currentOffset - PAGE_SIZE);
