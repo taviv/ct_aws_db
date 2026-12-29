@@ -802,3 +802,9 @@ def test_query_api_structured_telemetry(caplog):
     assert record["ua_family"] == "browser"
     assert len(record["visitor_hash"]) == 12
     assert "203.0.113.42" not in caplog.records[-1].message
+
+    # Malformed Referer URL must not raise or discard query responses.
+    bad_ref = {"headers": {"Referer": "http://[::1", "X-Forwarded-For": "203.0.113.42"}}
+    meta = query_api._client_meta(bad_ref)
+    assert meta["referer_host"] == ""
+    assert len(meta["visitor_hash"]) == 12

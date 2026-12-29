@@ -9,8 +9,11 @@ GET /api/query?name=duration_summary&phase=PHASE2&year=2020&country=Germany&mult
 import hashlib
 import json
 import logging
+import os
+import secrets
 import shutil
 import time
+from datetime import datetime, timezone
 from pathlib import Path
 from urllib.parse import urlparse
 
@@ -35,6 +38,7 @@ REFRESH_SECONDS = 300
 HEADERS = {"Content-Type": "application/json", "Cache-Control": "public, max-age=900"}
 
 _state = {"run_id": None, "con": None, "checked_at": 0.0}
+_INSTANCE_SALT = secrets.token_hex(16)
 
 
 def _connection(settings: Settings, store: Store):
@@ -113,14 +117,19 @@ def _response(status: int, body, cache: bool = True) -> dict:
 
 
 def _client_meta(event: dict) -> dict:
-    """Extract non-PII client metadata (hashed IP, referer host, UA family) for usage telemetry."""
+    """Extract non-PII client metadata (ephemeral hashed IP, referer host, UA family) for usage telemetry."""
     headers = {str(k).lower(): str(v) for k, v in (event.get("headers") or {}).items()}
     forwarded = headers.get("x-forwarded-for", "").split(",")[0].strip()
     source_ip = forwarded or (event.get("requestContext") or {}).get("http", {}).get("sourceIp", "")
-    visitor_hash = hashlib.sha256(source_ip.encode("utf-8")).hexdigest()[:12] if source_ip else ""
+    day = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+    salt = os.environ.get("CT_TELEMETRY_SALT") or _INSTANCE_SALT
+    visitor_hash = hashlib.sha256(f"{day}:{salt}:{source_ip}".encode()).hexdigest()[:12] if source_ip else ""
 
     referer = headers.get("referer", "")
-    referer_host = urlparse(referer).hostname or "" if referer else ""
+    try:
+        referer_host = urlparse(referer).hostname or "" if referer else ""
+    except ValueError:
+        referer_host = ""
 
     ua = headers.get("user-agent", "").lower()
     if any(tok in ua for tok in ("bot", "crawler", "spider", "slurp", "headless")):
@@ -136,17 +145,20 @@ def _client_meta(event: dict) -> dict:
 
 
 def _log_query(event: dict, name: str, filters: dict, status: int, duration_ms: float, result=None) -> None:
-    row_count = len(result["rows"]) if isinstance(result, dict) and isinstance(result.get("rows"), list) else None
-    payload = {
-        "event_type": "api_query",
-        "query": name,
-        "filters": filters,
-        "status": status,
-        "duration_ms": round(duration_ms, 1),
-        "rows": row_count,
-        **_client_meta(event),
-    }
-    logger.info(json.dumps(payload, default=str, sort_keys=True))
+    try:
+        row_count = len(result["rows"]) if isinstance(result, dict) and isinstance(result.get("rows"), list) else None
+        payload = {
+            "event_type": "api_query",
+            "query": name,
+            "filters": filters,
+            "status": status,
+            "duration_ms": round(duration_ms, 1),
+            "rows": row_count,
+            **_client_meta(event),
+        }
+        logger.info(json.dumps(payload, default=str, sort_keys=True))
+    except Exception:
+        logger.debug("Query telemetry logging failed", exc_info=True)
 
 
 def handle(event: dict, settings: Settings, store: Store) -> dict:
