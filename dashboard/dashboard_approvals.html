@@ -673,7 +673,7 @@ function renderIcdChart() {
   } else if (icdMode === 'verified_rate') {
     titleEl.textContent = 'Verified Trial-Link Rate (%) by ICD-10 Chapter & Authority';
     subEl.textContent = 'Percent of ICD-10-mapped approvals with a Verified trial-specific link per authority (hover for counts; click to filter)';
-    const rate = (n, d) => (d ? Number(((n / d) * 100).toFixed(1)) : 0);
+    const rate = (n, d) => (d ? Number(((n / d) * 100).toFixed(1)) : null);
     charts.icd = new Chart(document.getElementById('ch-icd'), {
       type: 'bar',
       data: {
@@ -700,6 +700,7 @@ function renderIcdChart() {
               label: ctx => {
                 const n = ctx.dataset.num[ctx.dataIndex];
                 const d = ctx.dataset.den[ctx.dataIndex];
+                if (!d) return `${ctx.dataset.label}: no linked approvals`;
                 return `${ctx.dataset.label}: ${ctx.parsed.x}% (${fmt(n)} / ${fmt(d)} linked approvals)`;
               },
             },
