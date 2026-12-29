@@ -806,11 +806,17 @@ function renderIcdChart() {
   destroyChart('icd');
   const titleEl = document.getElementById('icd-chart-title');
   const subEl = document.getElementById('icd-chart-sub');
+  const cols = (cachedByChapter && cachedByChapter.columns) || [];
   const rows = (cachedByChapter && cachedByChapter.rows) || [];
-  const labels = rows.map(r => `${r[1]} (n=${fmt(r[2])})`);
+  const colIdx = name => cols.indexOf(name);
+  const val = (r, name) => {
+    const idx = colIdx(name);
+    return idx >= 0 ? r[idx] : 0;
+  };
+  const labels = rows.map(r => `${val(r, 'label')} (n=${fmt(val(r, 'total'))})`);
   const onClick = (_evt, elems) => {
     if (!elems.length) return;
-    const ch = String(rows[elems[0].index][0]);
+    const ch = String(val(rows[elems[0].index], 'chapter_num'));
     const sel = document.getElementById('f-chapter');
     sel.value = sel.value === ch ? '' : ch;
     applyFilters(true);
@@ -825,9 +831,9 @@ function renderIcdChart() {
       data: {
         labels,
         datasets: [
-          { label: 'FDA (US)', data: rows.map(r => rate(r[5], r[2])), raw: rows.map(r => r[5]), backgroundColor: '#5b8def' },
-          { label: 'EMA (EU)', data: rows.map(r => rate(r[6], r[2])), raw: rows.map(r => r[6]), backgroundColor: '#34d399' },
-          { label: 'Health Canada', data: rows.map(r => rate(r[7], r[2])), raw: rows.map(r => r[7]), backgroundColor: '#fbbf24' },
+          { label: 'FDA (US)', data: rows.map(r => rate(val(r, 'fda_verified'), val(r, 'total'))), raw: rows.map(r => val(r, 'fda_verified')), backgroundColor: '#5b8def' },
+          { label: 'EMA (EU)', data: rows.map(r => rate(val(r, 'ema_verified'), val(r, 'total'))), raw: rows.map(r => val(r, 'ema_verified')), backgroundColor: '#34d399' },
+          { label: 'Health Canada', data: rows.map(r => rate(val(r, 'ca_verified'), val(r, 'total'))), raw: rows.map(r => val(r, 'ca_verified')), backgroundColor: '#fbbf24' },
         ],
       },
       options: {
@@ -845,7 +851,7 @@ function renderIcdChart() {
             callbacks: {
               label: ctx => {
                 const raw = ctx.dataset.raw[ctx.dataIndex];
-                const tot = rows[ctx.dataIndex][2];
+                const tot = val(rows[ctx.dataIndex], 'total');
                 return `${ctx.dataset.label}: ${ctx.parsed.x}% (${fmt(raw)} / ${fmt(tot)} trials)`;
               },
             },
@@ -862,9 +868,9 @@ function renderIcdChart() {
       data: {
         labels,
         datasets: [
-          { label: 'FDA (US)', data: rows.map(r => rate(r[8], r[2])), raw: rows.map(r => r[8]), backgroundColor: '#5b8def' },
-          { label: 'EMA (EU)', data: rows.map(r => rate(r[9], r[2])), raw: rows.map(r => r[9]), backgroundColor: '#34d399' },
-          { label: 'Health Canada', data: rows.map(r => rate(r[10], r[2])), raw: rows.map(r => r[10]), backgroundColor: '#fbbf24' },
+          { label: 'FDA (US)', data: rows.map(r => rate(val(r, 'fda_ver_pos'), val(r, 'total'))), raw: rows.map(r => val(r, 'fda_ver_pos')), backgroundColor: '#5b8def' },
+          { label: 'EMA (EU)', data: rows.map(r => rate(val(r, 'ema_ver_pos'), val(r, 'total'))), raw: rows.map(r => val(r, 'ema_ver_pos')), backgroundColor: '#34d399' },
+          { label: 'Health Canada', data: rows.map(r => rate(val(r, 'ca_ver_pos'), val(r, 'total'))), raw: rows.map(r => val(r, 'ca_ver_pos')), backgroundColor: '#fbbf24' },
         ],
       },
       options: {
@@ -882,7 +888,7 @@ function renderIcdChart() {
             callbacks: {
               label: ctx => {
                 const raw = ctx.dataset.raw[ctx.dataIndex];
-                const tot = rows[ctx.dataIndex][2];
+                const tot = val(rows[ctx.dataIndex], 'total');
                 return `${ctx.dataset.label}: ${ctx.parsed.x}% (${fmt(raw)} / ${fmt(tot)} trials)`;
               },
             },
@@ -899,9 +905,9 @@ function renderIcdChart() {
       data: {
         labels,
         datasets: [
-          { label: 'FDA (US)', data: rows.map(r => rate(r[11], r[2])), raw: rows.map(r => r[11]), backgroundColor: '#5b8def' },
-          { label: 'EMA (EU)', data: rows.map(r => rate(r[12], r[2])), raw: rows.map(r => r[12]), backgroundColor: '#34d399' },
-          { label: 'Health Canada', data: rows.map(r => rate(r[13], r[2])), raw: rows.map(r => r[13]), backgroundColor: '#fbbf24' },
+          { label: 'FDA (US)', data: rows.map(r => rate(val(r, 'fda_drug'), val(r, 'total'))), raw: rows.map(r => val(r, 'fda_drug')), backgroundColor: '#5b8def' },
+          { label: 'EMA (EU)', data: rows.map(r => rate(val(r, 'ema_drug'), val(r, 'total'))), raw: rows.map(r => val(r, 'ema_drug')), backgroundColor: '#34d399' },
+          { label: 'Health Canada', data: rows.map(r => rate(val(r, 'ca_drug'), val(r, 'total'))), raw: rows.map(r => val(r, 'ca_drug')), backgroundColor: '#fbbf24' },
         ],
       },
       options: {
