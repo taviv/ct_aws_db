@@ -231,7 +231,14 @@ def build_snapshot(
     return {"run_id": run_id, "mode": mode, "row_counts": counts}
 
 
-def recode_snapshot(settings: Settings, store: Store, site_store: Store, glue_client=None, now=None) -> dict:
+def recode_snapshot(
+    settings: Settings,
+    store: Store,
+    site_store: Store,
+    glue_client=None,
+    now=None,
+    refresh_regulatory_sources: bool = False,
+) -> dict:
     """Republish the current snapshot as a new run with derived tables recomputed (e.g. after a reference update)."""
     previous = store.get_json(CURRENT_KEY)
     if previous is None:
@@ -244,7 +251,19 @@ def recode_snapshot(settings: Settings, store: Store, site_store: Store, glue_cl
     counts = {t: previous["row_counts"][t] for t in TABLES}
     con = connect(work)
     try:
-        _publish(settings, store, site_store, con, work, run_id, "recode", previous, counts, glue_client)
+        _publish(
+            settings,
+            store,
+            site_store,
+            con,
+            work,
+            run_id,
+            "recode",
+            previous,
+            counts,
+            glue_client,
+            refresh_regulatory_sources=refresh_regulatory_sources,
+        )
     finally:
         con.close()
     _prune_snapshots(store, settings.keep_snapshots)
@@ -253,7 +272,19 @@ def recode_snapshot(settings: Settings, store: Store, site_store: Store, glue_cl
     return {"run_id": run_id, "mode": "recode", "row_counts": counts}
 
 
-def _publish(settings, store, site_store, con, work: Path, run_id, mode, previous, counts, glue_client) -> None:
+def _publish(
+    settings,
+    store,
+    site_store,
+    con,
+    work: Path,
+    run_id,
+    mode,
+    previous,
+    counts,
+    glue_client,
+    refresh_regulatory_sources: bool = False,
+) -> None:
     """Derive coded tables, upload the snapshot, switch CURRENT.json, publish overview, update Glue."""
     out_dir = work / "out"
     attach_snapshot(con, out_dir)
@@ -267,9 +298,11 @@ def _publish(settings, store, site_store, con, work: Path, run_id, mode, previou
 
     from .registry_pipeline import (
         APPROVAL_CATALOG_TABLE,
+        APPROVAL_TRIAL_LINKS_TABLE,
         REGISTRY_CACHE_KEY,
         REGISTRY_TABLES,
         enrich_studies_generic_names,
+        publish_approval_trial_links,
         publish_registry_tables,
         publish_regulatory_approvals,
     )
@@ -281,10 +314,29 @@ def _publish(settings, store, site_store, con, work: Path, run_id, mode, previou
         attach_snapshot(con, out_dir, ("studies",))
         derived.extend(REGISTRY_TABLES)
 
-    approvals_count = publish_regulatory_approvals(con, store, work, out_dir, allow_download=False)
+    approvals_count = publish_regulatory_approvals(
+        con,
+        store,
+        work,
+        out_dir,
+        allow_download=refresh_regulatory_sources,
+        refresh=refresh_regulatory_sources,
+    )
     if approvals_count is not None:
         counts[APPROVAL_CATALOG_TABLE] = approvals_count
         derived.append(APPROVAL_CATALOG_TABLE)
+
+    label_links_count = publish_approval_trial_links(
+        con,
+        store,
+        work,
+        out_dir,
+        allow_download=refresh_regulatory_sources,
+        refresh=refresh_regulatory_sources,
+    )
+    if label_links_count is not None:
+        counts[APPROVAL_TRIAL_LINKS_TABLE] = label_links_count
+        derived.append(APPROVAL_TRIAL_LINKS_TABLE)
 
     if derived:
         attach_snapshot(con, out_dir, derived)

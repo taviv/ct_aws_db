@@ -623,6 +623,9 @@ WITH ph3 AS (
     SELECT nct_id FROM studies WHERE phase_group IN ('PHASE3', 'PHASE2/PHASE3')
 ),
 ts_links AS (
+    SELECT region, record_id, nct_id, 'Verified' AS status
+    FROM approval_trial_links
+    UNION ALL
     SELECT 'US' AS region, us_record_id AS record_id, nct_id, status
     FROM study_approval_links JOIN ph3 USING (nct_id)
     WHERE COALESCE(us_record_id, '') <> ''
@@ -773,13 +776,24 @@ APPROVAL_CATALOG_QUERIES = {
     """,
     "approval_supporting_trials": """
         WITH matched AS (
+            SELECT l.nct_id,
+                   'Label-Cited Verified' AS link_type,
+                   0 AS rank_order,
+                   '' AS match_tier,
+                   COALESCE(l.evidence_quote, '') AS evidence_quote,
+                   COALESCE(a.paper_pmid, '') AS paper_pmid,
+                   COALESCE(a.met_primary_endpoint, 'none') AS met_primary_endpoint
+            FROM approval_trial_links l
+            LEFT JOIN study_approval_links a USING (nct_id)
+            WHERE l.region = ? AND l.record_id = ?
+            UNION ALL
             SELECT a.nct_id,
                    CASE a.status
                        WHEN 'Verified' THEN 'Trial-Specific Verified'
                        WHEN 'Possible' THEN 'Trial-Specific Possible'
                        ELSE 'Trial-Specific Unverified'
                    END AS link_type,
-                   CASE a.status WHEN 'Verified' THEN 0 WHEN 'Possible' THEN 1 ELSE 3 END AS rank_order,
+                   CASE a.status WHEN 'Verified' THEN 1 WHEN 'Possible' THEN 2 ELSE 4 END AS rank_order,
                    '' AS match_tier,
                    COALESCE(a.evidence_quote, '') AS evidence_quote,
                    COALESCE(a.paper_pmid, '') AS paper_pmid,
@@ -794,7 +808,7 @@ APPROVAL_CATALOG_QUERIES = {
             UNION ALL
             SELECT d.nct_id,
                    'Drug-Level Match' AS link_type,
-                   2 AS rank_order,
+                   3 AS rank_order,
                    CASE ? WHEN 'US' THEN COALESCE(d.match_us, '')
                           WHEN 'EU' THEN COALESCE(d.match_eu, '')
                           ELSE COALESCE(d.match_ca, '') END AS match_tier,
@@ -811,16 +825,21 @@ APPROVAL_CATALOG_QUERIES = {
         ),
         dedup AS (
             SELECT * FROM matched
-            QUALIFY row_number() OVER (PARTITION BY nct_id ORDER BY rank_order) = 1
+            QUALIFY row_number() OVER (PARTITION BY nct_id ORDER BY rank_order, length(evidence_quote) DESC) = 1
         )
-        SELECT s.nct_id, s.brief_title, s.acronym, s.phase_group, s.overall_status,
-               strftime(s.completion_date, '%Y-%m-%d') AS completion_date,
-               s.lead_sponsor_name,
+        SELECT d.nct_id,
+               COALESCE(s.brief_title, '(outside snapshot — cited in regulatory label)') AS brief_title,
+               COALESCE(s.acronym, '') AS acronym,
+               COALESCE(s.phase_group, '') AS phase_group,
+               COALESCE(s.overall_status, '') AS overall_status,
+               CASE WHEN s.completion_date IS NOT NULL
+                    THEN strftime(s.completion_date, '%Y-%m-%d') ELSE '' END AS completion_date,
+               COALESCE(s.lead_sponsor_name, '') AS lead_sponsor_name,
                d.link_type, d.match_tier, d.evidence_quote, d.paper_pmid, d.met_primary_endpoint
         FROM dedup d
-        JOIN studies s USING (nct_id)
-        WHERE s.phase_group IN ('PHASE3', 'PHASE2/PHASE3')
-        ORDER BY d.rank_order, s.completion_date DESC NULLS LAST, s.nct_id
+        LEFT JOIN studies s USING (nct_id)
+        WHERE d.rank_order = 0 OR s.phase_group IN ('PHASE3', 'PHASE2/PHASE3')
+        ORDER BY d.rank_order, s.completion_date DESC NULLS LAST, d.nct_id
         LIMIT 100
     """,
 }
@@ -959,6 +978,8 @@ def build_query(name: str, filters: dict = None):
             region,
             rid,
             region,
+            rid,
+            region,
             region,
             rid,
             region,
@@ -1044,6 +1065,12 @@ _EMPTY_REGISTRY_TABLES = (
            NULL::VARCHAR AS active_ingredients, NULL::VARCHAR AS sponsor,
            NULL::VARCHAR AS approval_date, NULL::INTEGER AS approval_year,
            NULL::VARCHAR AS marketing_status, NULL::VARCHAR AS url
+    WHERE false
+    """,
+    """
+    CREATE VIEW IF NOT EXISTS approval_trial_links AS
+    SELECT NULL::VARCHAR AS region, NULL::VARCHAR AS record_id, NULL::VARCHAR AS nct_id,
+           NULL::VARCHAR AS source, NULL::VARCHAR AS evidence_quote
     WHERE false
     """,
 )

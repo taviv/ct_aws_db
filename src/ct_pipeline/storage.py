@@ -9,6 +9,9 @@ class Store:
     def get_bytes(self, key: str) -> bytes | None:
         raise NotImplementedError
 
+    def get_mtime(self, key: str) -> float | None:
+        return None
+
     def put_bytes(self, key: str, data: bytes, content_type: str = "application/octet-stream") -> None:
         raise NotImplementedError
 
@@ -48,6 +51,10 @@ class LocalStore(Store):
     def get_bytes(self, key):
         p = self._path(key)
         return p.read_bytes() if p.is_file() else None
+
+    def get_mtime(self, key):
+        p = self._path(key)
+        return p.stat().st_mtime if p.is_file() else None
 
     def put_bytes(self, key, data, content_type="application/octet-stream"):
         p = self._path(key)
@@ -99,6 +106,17 @@ class S3Store(Store):
 
         try:
             return self.client.get_object(Bucket=self.bucket, Key=self._key(key))["Body"].read()
+        except ClientError as e:
+            if e.response.get("Error", {}).get("Code") in ("NoSuchKey", "404", "NotFound"):
+                return None
+            raise
+
+    def get_mtime(self, key):
+        from botocore.exceptions import ClientError
+
+        try:
+            lm = self.client.head_object(Bucket=self.bucket, Key=self._key(key)).get("LastModified")
+            return lm.timestamp() if lm is not None else None
         except ClientError as e:
             if e.response.get("Error", {}).get("Code") in ("NoSuchKey", "404", "NotFound"):
                 return None

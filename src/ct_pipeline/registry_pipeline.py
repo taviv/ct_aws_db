@@ -15,6 +15,7 @@ Mirrors the ICD-10 LLM tier (`llm.py` + `llm_run.py` + `LlmStateMachine`):
 
 import csv
 import io
+import itertools
 import json
 import logging
 import re
@@ -49,6 +50,7 @@ DEFAULT_PHASES = ("PHASE3", "PHASE2/PHASE3")
 SNAPSHOT_TABLES = ("studies", "study_text", "study_conditions", "study_interventions", "study_sponsors")
 REGISTRY_TABLES = ("study_registry_links", "study_approval_links", "study_drug_products")
 APPROVAL_CATALOG_TABLE = "regulatory_approvals"
+APPROVAL_TRIAL_LINKS_TABLE = "approval_trial_links"
 SAVE_EVERY = 25
 
 HC_PORTAL = "https://recherche-essais-cliniques.canada.ca"
@@ -140,6 +142,13 @@ TABLE_SCHEMAS = {
         ("approval_year", "INTEGER"),
         ("marketing_status", "VARCHAR"),
         ("url", "VARCHAR"),
+    ],
+    "approval_trial_links": [
+        ("region", "VARCHAR"),
+        ("record_id", "VARCHAR"),
+        ("nct_id", "VARCHAR"),
+        ("source", "VARCHAR"),
+        ("evidence_quote", "VARCHAR"),
     ],
 }
 
@@ -296,19 +305,45 @@ def ensure_secondary_ids(
     return cached_map
 
 
-def _s3_cached_bytes(store: Store, local_dir: Path, name: str, produce: Callable[[], bytes]) -> bytes:
+DEFAULT_SOURCE_TTL_DAYS = 7.0
+
+
+def _is_fresh(mtime: float | None, max_age_days: float | None) -> bool:
+    if max_age_days is None or mtime is None:
+        return True
+    return (time.time() - mtime) < max_age_days * 86400
+
+
+def _s3_cached_bytes(
+    store: Store,
+    local_dir: Path,
+    name: str,
+    produce: Callable[[], bytes],
+    max_age_days: float | None = DEFAULT_SOURCE_TTL_DAYS,
+    refresh: bool = False,
+) -> bytes:
     """Three-tier cache: local disk -> S3 `reference/regulatory/<name>` -> `produce()`."""
     local = local_dir / name
-    if local.exists():
+    if not refresh and local.exists() and _is_fresh(local.stat().st_mtime, max_age_days):
         return local.read_bytes()
     key_name = f"{REGISTRY_SOURCES_PREFIX}{name}"
-    cached = store.get_bytes(key_name)
-    if cached is not None:
-        local.parent.mkdir(parents=True, exist_ok=True)
-        local.write_bytes(cached)
-        return cached
+    if not refresh and _is_fresh(store.get_mtime(key_name), max_age_days):
+        cached = store.get_bytes(key_name)
+        if cached is not None:
+            local.parent.mkdir(parents=True, exist_ok=True)
+            local.write_bytes(cached)
+            return cached
     logger.info("Downloading regulatory source %s", name)
-    body = produce()
+    try:
+        body = produce()
+    except Exception as exc:
+        stale = store.get_bytes(key_name)
+        if stale is not None:
+            logger.warning("Refresh of %s failed (%s); falling back to cached copy", name, exc)
+            local.parent.mkdir(parents=True, exist_ok=True)
+            local.write_bytes(stale)
+            return stale
+        raise
     if not body:
         raise RuntimeError(f"Empty response for regulatory source {name}")
     local.parent.mkdir(parents=True, exist_ok=True)
@@ -328,6 +363,7 @@ def _download_fda_nct_labels() -> bytes:
                 {
                     "set_id": r["set_id"],
                     "application": (fda.get("application_number") or [""])[0],
+                    "applications": list(dict.fromkeys(fda.get("application_number") or [])),
                     "brand": (fda.get("brand_name") or r.get("spl_product_data_elements") or [""])[0][:80],
                     "holder": (fda.get("manufacturer_name") or [""])[0],
                     "effective": r.get("effective_time", ""),
@@ -385,11 +421,18 @@ def _national_moieties(names: DrugNames, assessments: list[dict]) -> dict[frozen
     return out
 
 
-def load_regulatory_sources(store: Store, work_dir: Path) -> dict:
+def load_regulatory_sources(
+    store: Store,
+    work_dir: Path,
+    max_age_days: float | None = DEFAULT_SOURCE_TTL_DAYS,
+    refresh: bool = False,
+) -> dict:
     """Load all bulk regulatory reference indexes, caching raw files in S3 `reference/regulatory/`."""
     src_dir = work_dir / "reg_sources"
     src_dir.mkdir(parents=True, exist_ok=True)
-    get = lambda name, fn: _s3_cached_bytes(store, src_dir, name, fn)  # noqa: E731
+    get = lambda name, fn: _s3_cached_bytes(  # noqa: E731
+        store, src_dir, name, fn, max_age_days=max_age_days, refresh=refresh
+    )
 
     hc_rows = json.loads(get("health_canada_trials.json", lambda: _download_health_canada_portal(src_dir)))
     labels = {}
@@ -417,12 +460,16 @@ def load_regulatory_sources(store: Store, work_dir: Path) -> dict:
     )
     thesaurus = treatments.read_thesaurus(get("ncit.zip", lambda: http_get(THESAURUS_URL)))
     names = DrugNames(substances, [p for ps in products.values() for p in ps], thesaurus)
+    combo_moieties = {
+        p["moieties"] for shelf in products.values() for p in shelf if p.get("moieties") and len(p["moieties"]) >= 2
+    }
     return {
         "hc_rows": hc_rows,
         "hc": reg.index_health_canada(hc_rows),
         "labels": labels,
         "names": names,
         "products": products,
+        "combo_moieties": combo_moieties,
         "ema_national": _national_moieties(names, psusa_docs),
         "new_uses": reg.noc_new_uses(noc_main, noc_brands),
     }
@@ -605,6 +652,29 @@ def drug_rows_deterministic(ps: dict, data: dict) -> list[dict]:
                 break
         g = groups.setdefault(names.moieties(uniis) or x["name"], {"uniis": uniis, "how": how, "in_trial": []})
         g["in_trial"].append(x)
+
+    # Also synthesize combination-product groups when separate tested-drug interventions
+    # match an approved fixed-dose / co-packaged combination (e.g. cagrilintide + semaglutide -> Glemway).
+    resolved_groups = [g for g in groups.values() if g["uniis"]]
+    if len(resolved_groups) >= 2:
+        combo_index = data.get("combo_moieties")
+        if combo_index is None:
+            combo_index = {
+                p["moieties"]
+                for r in REGULATORS
+                for p in data["products"].get(r, ())
+                if p.get("moieties") and len(p["moieties"]) >= 2
+            }
+        for k in range(2, min(len(resolved_groups), 3) + 1):
+            for comb in itertools.combinations(resolved_groups, k):
+                c_uniis = tuple(dict.fromkeys(u for g in comb for u in g["uniis"]))
+                c_moieties = names.moieties(c_uniis)
+                if len(c_moieties) >= 2 and c_moieties not in groups and c_moieties in combo_index:
+                    groups[c_moieties] = {
+                        "uniis": c_uniis,
+                        "how": "trial combination",
+                        "in_trial": [x for g in comb for x in g["in_trial"]],
+                    }
 
     label_brands = {key(lab["brand"].split(" ")[0]) for lab in labels if lab.get("brand")}
     cited = {lab["application"] for lab in labels if lab.get("application")}
@@ -836,6 +906,7 @@ def run_registry_pass(
     ctis_searcher: Callable[[str], list[dict]] = search_ctis_api,
     pubmed_searcher: Callable[[str], list[dict]] = search_pubmed_api,
     secondary_id_fetcher: Callable[[list[str]], dict[str, list[dict]]] | None = None,
+    refresh_sources: bool = False,
 ) -> dict:
     """One resumable, time-boxed Phase 3 registry-linking pass backed by S3 `reference/registry_verify_cache.json`."""
     work.mkdir(parents=True, exist_ok=True)
@@ -871,7 +942,7 @@ def run_registry_pass(
         info["estimated_cost_usd"] = 0.0
         return info
 
-    data = sources if sources is not None else load_regulatory_sources(store, work)
+    data = sources if sources is not None else load_regulatory_sources(store, work, refresh=refresh_sources)
     fda_fetcher = fetch_fda_label or make_fda_label_fetcher(store, work)
     runner = (agent_factory or agent.BedrockRegistryAgent)(model_id)
     executor = agent.ToolExecutor(
@@ -1232,6 +1303,7 @@ def publish_regulatory_approvals(
     work_dir: Path,
     out_dir: Path,
     allow_download: bool = False,
+    refresh: bool = False,
 ) -> int | None:
     """Write `regulatory_approvals/data.parquet` from S3-cached (or downloaded) FDA/EMA/HC bulk catalogs.
 
@@ -1241,8 +1313,8 @@ def publish_regulatory_approvals(
     src_dir = work_dir / "reg_sources"
 
     def _load(name: str) -> bytes | None:
-        if allow_download:
-            return _s3_cached_bytes(store, src_dir, name, lambda n=name: http_get(BULK_SOURCES[n]))
+        if allow_download or refresh:
+            return _s3_cached_bytes(store, src_dir, name, lambda n=name: http_get(BULK_SOURCES[n]), refresh=refresh)
         local = src_dir / name
         if local.exists():
             return local.read_bytes()
@@ -1260,6 +1332,56 @@ def publish_regulatory_approvals(
 
     rows = build_regulatory_approvals_rows(drugsfda_docs, ema_docs, noc_main, noc_ing, noc_brands)
     return _write_table(con, APPROVAL_CATALOG_TABLE, rows, out_dir, order_by="region, approval_date DESC, record_id")
+
+
+def build_approval_trial_links_rows(fda_nct_labels: list[dict] | None = None) -> list[tuple]:
+    """Build deterministic many-to-many `(region, record_id, nct_id, source, evidence_quote)` rows
+    directly from OpenFDA drug-label Section 14 NCT citations."""
+    best: dict[tuple[str, str, str], tuple[str, str]] = {}
+    for lab in fda_nct_labels or ():
+        apps = lab.get("applications") or ([lab["application"]] if lab.get("application") else [])
+        cites = lab.get("cites") or {}
+        eff = str(lab.get("effective") or "")
+        for raw_app in apps:
+            app = str(raw_app or "").strip().upper()
+            if not app.startswith(("NDA", "BLA")):
+                continue
+            for nct_id, excerpt in cites.items():
+                nct = str(nct_id or "").strip().upper()
+                if not re.fullmatch(r"NCT\d{8}", nct):
+                    continue
+                quote = str(excerpt or "").strip()
+                key_t = ("US", app, nct)
+                prev = best.get(key_t)
+                if prev is None or (eff, len(quote)) > (prev[0], len(prev[1])):
+                    best[key_t] = (eff, quote)
+    return [
+        (region, record_id, nct_id, "FDA: drug label", quote)
+        for (region, record_id, nct_id), (_, quote) in sorted(best.items())
+    ]
+
+
+def publish_approval_trial_links(
+    con,
+    store: Store,
+    work_dir: Path,
+    out_dir: Path,
+    allow_download: bool = False,
+    refresh: bool = False,
+) -> int | None:
+    """Write `approval_trial_links/data.parquet` from cached (or freshly downloaded) `fda_labels_nct.json`."""
+    src_dir = work_dir / "reg_sources"
+    name = "fda_labels_nct.json"
+    if allow_download or refresh:
+        blob = _s3_cached_bytes(store, src_dir, name, _download_fda_nct_labels, refresh=refresh)
+    else:
+        local = src_dir / name
+        blob = local.read_bytes() if local.exists() else store.get_bytes(f"{REGISTRY_SOURCES_PREFIX}{name}")
+    if not blob:
+        return None
+    labels = json.loads(blob)
+    rows = build_approval_trial_links_rows(labels)
+    return _write_table(con, APPROVAL_TRIAL_LINKS_TABLE, rows, out_dir, order_by="region, record_id, nct_id")
 
 
 def enrich_studies_generic_names(con, out_dir: Path) -> None:

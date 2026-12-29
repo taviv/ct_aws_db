@@ -27,6 +27,7 @@ OPTIONAL_API_TABLES = (
     "study_approval_links",
     "study_drug_products",
     "regulatory_approvals",  # absent until the first approval-catalog publish
+    "approval_trial_links",  # absent until the first reverse label-citation publish
 )
 REFRESH_SECONDS = 300
 HEADERS = {"Content-Type": "application/json", "Cache-Control": "public, max-age=900"}

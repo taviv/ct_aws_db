@@ -7,13 +7,7 @@
       "Resource": "arn:aws:states:::lambda:invoke",
       "Parameters": {
         "FunctionName": "${RegistryFunctionArn}",
-        "Payload": {
-          "model.$": "$.model",
-          "phases.$": "$.phases",
-          "limit.$": "$.limit",
-          "completed_only.$": "$.completed_only",
-          "include_all.$": "$.include_all"
-        }
+        "Payload.$": "$"
       },
       "ResultSelector": {
         "complete.$": "$.Payload.complete",
@@ -48,7 +42,10 @@
       "Type": "Task",
       "Comment": "Publish study_registry_links, study_approval_links, and study_drug_products into curated/CURRENT.json and Glue",
       "Resource": "arn:aws:states:::lambda:invoke",
-      "Parameters": { "FunctionName": "${ReferenceFunctionArn}", "Payload": {} },
+      "Parameters": {
+        "FunctionName": "${ReferenceFunctionArn}",
+        "Payload.$": "$"
+      },
       "ResultSelector": { "reference_version.$": "$.Payload.reference_version" },
       "ResultPath": "$.published",
       "Retry": [

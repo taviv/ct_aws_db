@@ -786,6 +786,9 @@ def validate_verification(raw: dict, allowed_ids: set[str], evidence_corpus: str
 
     if met == "no" and "negative_trial" not in flags:
         flags.append("negative_trial")
+    if met == "yes" and "negative_trial" in flags:
+        flags = [f for f in flags if f != "negative_trial"]
+        notes.append("regulatory_approval: cleared contradictory negative_trial flag (met_primary_endpoint=yes)")
     if shared_paper and "shared_paper" not in flags:
         flags.append("shared_paper")
 
@@ -799,13 +802,15 @@ def validate_verification(raw: dict, allowed_ids: set[str], evidence_corpus: str
     if a_status == "Verified" and not (us_id or eu_id or ca_id):
         notes.append("regulatory_approval: downgraded Verified -> Possible (no grounded product id)")
         a_status = "Possible"
-    if direct_hit and "negative_trial" not in flags and a_status != "Verified":
+    if direct_hit and met != "no":
         hit_app, hit_quote = direct_hit
-        us_id = hit_app
-        a_quote = hit_quote
-        a_quote_ok = True
-        a_status = "Verified"
-        notes.append(f"regulatory_approval: anchored Verified from direct FDA label NCT citation ({hit_app})")
+        flags = [f for f in flags if f not in ("missing_evidence", "negative_trial")]
+        if a_status != "Verified" or us_id != hit_app:
+            us_id = hit_app
+            a_quote = hit_quote
+            a_quote_ok = True
+            a_status = "Verified"
+            notes.append(f"regulatory_approval: anchored Verified from direct FDA label NCT citation ({hit_app})")
     if "negative_trial" in flags and a_status in ("Verified", "Possible"):
         notes.append(f"regulatory_approval: downgraded {a_status} -> Unverified (negative_trial)")
         a_status = "Unverified"
