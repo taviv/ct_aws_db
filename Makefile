@@ -37,7 +37,7 @@ out = $(shell aws cloudformation describe-stacks --stack-name $(STACK) --query "
 
 dashboards:
 	aws s3 sync dashboard/ s3://$(call out,SiteBucketName)/ --delete --exclude "data/*"
-	aws cloudfront create-invalidation --distribution-id $(call out,DistributionId) --paths "/" "/*.html" "/*.js" >/dev/null
+	aws cloudfront create-invalidation --distribution-id $(call out,DistributionId) --paths "/" "/analytics.js" "/dashboard*" >/dev/null
 
 ## Full refetch of every study (first load, or after changing QueryTerm)
 backfill:
