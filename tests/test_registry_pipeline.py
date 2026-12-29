@@ -475,3 +475,198 @@ def test_build_and_publish_regulatory_approvals(tmp_path):
         assert (tmp_path / "out" / "regulatory_approvals" / "data.parquet").exists()
     finally:
         con.close()
+
+
+def test_s3_cached_bytes_ttl_refresh_and_fallback(tmp_path):
+    import os
+    import time as _time
+
+    store = LocalStore(tmp_path / "data")
+    local_dir = tmp_path / "local"
+    calls = []
+
+    def produce(val: bytes):
+        def _fn():
+            calls.append(val)
+            return val
+
+        return _fn
+
+    # First call downloads and caches in both local_dir and store
+    assert rp._s3_cached_bytes(store, local_dir, "src.json", produce(b"v1"), max_age_days=7) == b"v1"
+    assert len(calls) == 1
+
+    # Fresh cache hit does not re-download
+    assert rp._s3_cached_bytes(store, local_dir, "src.json", produce(b"v2"), max_age_days=7) == b"v1"
+    assert len(calls) == 1
+
+    # Age both local & store copies past TTL -> triggers refresh
+    old = _time.time() - 10 * 86400
+    os.utime(local_dir / "src.json", (old, old))
+    os.utime(store._path(f"{rp.REGISTRY_SOURCES_PREFIX}src.json"), (old, old))
+    assert rp._s3_cached_bytes(store, local_dir, "src.json", produce(b"v2"), max_age_days=7) == b"v2"
+    assert len(calls) == 2
+
+    # Explicit refresh=True forces re-download even when fresh
+    assert rp._s3_cached_bytes(store, local_dir, "src.json", produce(b"v3"), refresh=True) == b"v3"
+    assert len(calls) == 3
+
+    # Transient failure falls back to cached S3 copy
+    def _boom():
+        raise RuntimeError("upstream down")
+
+    assert rp._s3_cached_bytes(store, local_dir, "src.json", _boom, refresh=True) == b"v3"
+
+
+def test_build_and_publish_approval_trial_links(tmp_path):
+    labels = [
+        {
+            "application": "NDA220573",
+            "applications": ["NDA220573"],
+            "brand": "GLEMWAY",
+            "effective": "20261217",
+            "cites": {
+                "NCT05567796": "In Trial 1 (NCT05567796), subcutaneous injections of GLEMWAY...",
+                "NCT05394519": "In Trial 2 (NCT05394519), patients with obesity and T2D...",
+            },
+        },
+        # Older label for same app/trial should lose to newer effective date
+        {
+            "application": "NDA220573",
+            "effective": "20260101",
+            "cites": {"NCT05567796": "older shorter"},
+        },
+        # Non-NDA/BLA (e.g. ANDA) should be skipped
+        {
+            "application": "ANDA099999",
+            "effective": "20261201",
+            "cites": {"NCT05567796": "generic"},
+        },
+    ]
+    rows = rp.build_approval_trial_links_rows(labels)
+    assert len(rows) == 2
+    by_nct = {r[2]: r for r in rows}
+    assert by_nct["NCT05567796"][0:2] == ("US", "NDA220573")
+    assert "GLEMWAY" in by_nct["NCT05567796"][4]
+    assert by_nct["NCT05394519"][1] == "NDA220573"
+
+    store = LocalStore(tmp_path / "data")
+    store.put_bytes(f"{rp.REGISTRY_SOURCES_PREFIX}fda_labels_nct.json", json.dumps(labels).encode())
+    con = connect(tmp_path / "work")
+    try:
+        n = rp.publish_approval_trial_links(con, store, tmp_path / "work", tmp_path / "out", allow_download=False)
+        assert n == 2
+        assert (tmp_path / "out" / "approval_trial_links" / "data.parquet").exists()
+    finally:
+        con.close()
+
+
+def test_combination_drug_matching_from_separate_interventions():
+    from ct_pipeline.drug_names import DrugNames
+
+    substances = [
+        {
+            "unii": "UNII_CAGR",
+            "name": "CAGRILINTIDE",
+            "moieties": ["UNII_CAGR"],
+            "names": [("cagrilintide", "of")],
+            "known": True,
+            "class": "protein",
+            "targets": [],
+        },
+        {
+            "unii": "UNII_SEMA",
+            "name": "SEMAGLUTIDE",
+            "moieties": ["UNII_SEMA"],
+            "names": [("semaglutide", "of")],
+            "known": True,
+            "class": "protein",
+            "targets": [],
+        },
+    ]
+    products_fda = [
+        {
+            "id": "NDA209637",
+            "name": "OZEMPIC",
+            "holder": "NOVO NORDISK INC",
+            "approved": "2017-12-05",
+            "ingredient_names": ["SEMAGLUTIDE"],
+            "status": "Prescription",
+        },
+        {
+            "id": "NDA220573",
+            "name": "GLEMWAY",
+            "holder": "NOVO NORDISK INC",
+            "approved": "2026-12-17",
+            "ingredient_names": ["SEMAGLUTIDE", "CAGRILINTIDE"],
+            "status": "Prescription",
+        },
+    ]
+    names = DrugNames(substances, products_fda, {})
+    data = {
+        "names": names,
+        "products": {"FDA": products_fda, "EMA": [], "Health Canada": []},
+        "labels": {},
+        "ema_national": {},
+    }
+    ps = {
+        "identificationModule": {
+            "nctId": "NCT05567796",
+            "briefTitle": "REDEFINE 1 CagriSema Weight Loss Study",
+            "officialTitle": "Efficacy of Cagrilintide and Semaglutide",
+        },
+        "sponsorCollaboratorsModule": {"leadSponsor": {"name": "Novo Nordisk A/S"}},
+        "armsInterventionsModule": {
+            "interventions": [
+                {"type": "DRUG", "name": "Cagrilintide"},
+                {"type": "DRUG", "name": "Semaglutide"},
+            ]
+        },
+    }
+    rows = rp.drug_rows_deterministic(ps, data)
+    by_rec = {r.get("record_us"): r for r in rows if r.get("record_us")}
+    assert "NDA220573" in by_rec
+    assert by_rec["NDA220573"]["match_us"] == "own product"
+    assert "GLEMWAY" in by_rec["NDA220573"]["brand_us"]
+
+
+def test_validate_verification_guards_direct_fda_label_citation_against_hallucinated_negative_flag():
+    from ct_pipeline import registry_agent as agent
+
+    corpus = (
+        "FDA Label BLA761408 (ONSWIK, effective 20260923)\n"
+        "[match 'NCT05275400']: Trial 3 (QWINT-3, NCT05275400) was a 78-week randomized trial of ONSWIK."
+    )
+    allowed = {"NCT05275400", "BLA761408", "40562047"}
+    raw = {
+        "eu_registry": {"status": "Unverified", "record_id": "", "evidence_quote": "", "reason": ""},
+        "canada_registry": {"status": "Unverified", "record_id": "", "evidence_quote": "", "reason": ""},
+        "results_paper": {
+            "status": "Verified",
+            "pmid": "40562047",
+            "met_primary_endpoint": "yes",
+            "evidence_quote": "",
+            "reason": "",
+        },
+        "regulatory_approval": {
+            "status": "Unverified",
+            "us_record_id": "BLA761408",
+            "eu_record_id": "",
+            "ca_record_id": "",
+            "evidence_quote": "",
+            "flags": ["missing_evidence", "negative_trial"],
+            "reason": "no explicit doc",
+        },
+    }
+    checked = agent.validate_verification(raw, allowed, corpus)
+    app = checked["regulatory_approval"]
+    assert app["status"] == "Verified"
+    assert app["us_record_id"] == "BLA761408"
+    assert "NCT05275400" in app["evidence_quote"]
+    assert "negative_trial" not in app["flags"]
+    assert "missing_evidence" not in app["flags"]
+
+    # Genuinely failed trial (met_primary_endpoint == "no") is still blocked from Verified
+    raw["results_paper"]["met_primary_endpoint"] = "no"
+    checked_neg = agent.validate_verification(raw, allowed, corpus)
+    assert checked_neg["regulatory_approval"]["status"] == "Unverified"

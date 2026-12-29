@@ -609,3 +609,34 @@ def test_approval_catalog_queries_empty_and_populated(settings, store, site_stor
     assert len(supporting_drug["rows"]) == 1
     assert supporting_drug["rows"][0][0] == "NCT200"
     assert supporting_drug["rows"][0][7] == "Drug-Level Match"
+
+    # Now add deterministic OpenFDA label citations (approval_trial_links) linking NDA219999
+    # to both an in-snapshot Phase 3 trial (NCT100, shared with BLA761900) and an outside-snapshot trial (NCT99999999).
+    store.put_bytes(
+        f"{rp.REGISTRY_SOURCES_PREFIX}fda_labels_nct.json",
+        json.dumps(
+            [
+                {
+                    "application": "NDA219999",
+                    "effective": "20251101",
+                    "cites": {
+                        "NCT00000100": "Trial 1 (NCT00000100) evaluated GAMMAX.",
+                        "NCT99999999": "Trial 2 (NCT99999999) accelerated Phase 2 cohort.",
+                    },
+                }
+            ]
+        ).encode(),
+    )
+    store.put_bytes("raw/R2/page_0001.ndjson", ndjson(studies))
+    transform_page(settings, store, "R2", "raw/R2/page_0001.ndjson")
+    build_snapshot(settings, store, site_store, "R2", "full", "2026-12-26T00:00:00+00:00")
+    query_api._state.update(run_id=None, con=None, checked_at=0.0)
+
+    _, summary2, _ = call(settings, store, name="approvals_summary", agency="FDA", year="2025")
+    assert summary2["verified"] == 2  # BLA761900 + NDA219999
+    assert summary2["unlinked"] == 0
+    assert summary2["novel_verified"] == 2
+
+    _, sup_label, _ = call(settings, store, name="approval_supporting_trials", region="US", record_id="NDA219999")
+    assert {r[0] for r in sup_label["rows"]} == {"NCT00000100", "NCT99999999"}
+    assert all(r[7] == "Label-Cited Verified" for r in sup_label["rows"])

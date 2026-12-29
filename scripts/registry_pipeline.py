@@ -78,6 +78,7 @@ def cmd_run(args) -> None:
             limit=args.limit or None,
             completed_only=args.completed_only,
             include_all=args.include_all,
+            refresh_sources=args.refresh_sources,
         )
     print(json.dumps(info, indent=2))
 
@@ -93,6 +94,7 @@ def cmd_cloud(args) -> None:
         "limit": args.limit or 0,
         "completed_only": bool(args.completed_only),
         "include_all": bool(args.include_all),
+        "refresh_sources": bool(args.refresh_sources),
         "publish": not args.no_publish,
     }
     resp = boto3.client("stepfunctions").start_execution(stateMachineArn=arn, input=json.dumps(payload))
@@ -143,13 +145,14 @@ def cmd_publish(args) -> None:
             keep_snapshots=3,
             work_dir=str(Path(args.data) / "_work"),
         )
-        res = recode_snapshot(settings, store, None)
+        res = recode_snapshot(settings, store, None, refresh_regulatory_sources=bool(args.refresh_sources))
         print(json.dumps(res, indent=2))
         return
     import boto3
 
     outs = stack_outputs(args.stack)
-    resp = boto3.client("lambda").invoke(FunctionName=outs["ReferenceFunctionName"], Payload=b"{}")
+    payload = json.dumps({"refresh_regulatory_sources": bool(args.refresh_sources)}).encode("utf-8")
+    resp = boto3.client("lambda").invoke(FunctionName=outs["ReferenceFunctionName"], Payload=payload)
     print(resp["Payload"].read().decode("utf-8"))
 
 
@@ -166,6 +169,11 @@ def main() -> None:
         p.add_argument("--limit", type=int, default=0)
         p.add_argument("--completed-only", action="store_true")
         p.add_argument("--include-all", action="store_true", help="Also run Bedrock on ongoing/zero-candidate trials")
+        p.add_argument(
+            "--refresh-sources",
+            action="store_true",
+            help="Force re-download of bulk regulatory reference files (drugsfda, EMA, NOC, FDA NCT labels)",
+        )
         if name == "run":
             p.add_argument("--dry-run", action="store_true")
         else:
@@ -177,6 +185,11 @@ def main() -> None:
     pp = sub.add_parser("publish")
     pp.add_argument("--stack", default="ct-pipeline")
     pp.add_argument("--data", default="")
+    pp.add_argument(
+        "--refresh-sources",
+        action="store_true",
+        help="Re-download drugsfda, EMA, NOC, and OpenFDA NCT label citations before publishing",
+    )
 
     args = ap.parse_args()
     {"run": cmd_run, "cloud": cmd_cloud, "status": cmd_status, "publish": cmd_publish}[args.cmd](args)

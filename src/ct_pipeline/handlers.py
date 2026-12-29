@@ -87,6 +87,7 @@ def reference_handler(event, context):
             store,
             open_store(settings.site_uri) if settings.site_uri else None,
             glue_client=boto3.client("glue") if settings.glue_database else None,
+            refresh_regulatory_sources=bool((event or {}).get("refresh_regulatory_sources", False)),
         )
     return result
 
@@ -144,6 +145,7 @@ def registry_handler(event, context):
             limit=ev.get("limit") or None,
             completed_only=bool(ev.get("completed_only", False)),
             include_all=bool(ev.get("include_all", False)),
+            refresh_sources=bool(ev.get("refresh_sources", False)),
             deadline=deadline,
         )
     finally:
