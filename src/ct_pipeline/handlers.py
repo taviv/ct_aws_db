@@ -87,7 +87,9 @@ def reference_handler(event, context):
             store,
             open_store(settings.site_uri) if settings.site_uri else None,
             glue_client=boto3.client("glue") if settings.glue_database else None,
-            refresh_regulatory_sources=bool((event or {}).get("refresh_regulatory_sources", False)),
+            refresh_regulatory_sources=bool(
+                (event or {}).get("refresh_regulatory_sources", False) or (event or {}).get("refresh_sources", False)
+            ),
         )
     return result
 

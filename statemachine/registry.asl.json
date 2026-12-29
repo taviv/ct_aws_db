@@ -7,14 +7,7 @@
       "Resource": "arn:aws:states:::lambda:invoke",
       "Parameters": {
         "FunctionName": "${RegistryFunctionArn}",
-        "Payload": {
-          "model.$": "$.model",
-          "phases.$": "$.phases",
-          "limit.$": "$.limit",
-          "completed_only.$": "$.completed_only",
-          "include_all.$": "$.include_all",
-          "refresh_sources.$": "$.refresh_sources"
-        }
+        "Payload.$": "$"
       },
       "ResultSelector": {
         "complete.$": "$.Payload.complete",
@@ -51,9 +44,7 @@
       "Resource": "arn:aws:states:::lambda:invoke",
       "Parameters": {
         "FunctionName": "${ReferenceFunctionArn}",
-        "Payload": {
-          "refresh_regulatory_sources.$": "$.refresh_sources"
-        }
+        "Payload.$": "$"
       },
       "ResultSelector": { "reference_version.$": "$.Payload.reference_version" },
       "ResultPath": "$.published",
