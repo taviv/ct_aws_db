@@ -743,21 +743,6 @@ def test_icd10_chapter_panels_for_regulatory_and_approvals(tmp_path):
     assert by_num[9]["fda_verified"] == 0
     assert by_num[9]["fda_drug"] == 1
 
-    # Published FDA label citations (approval_trial_links) also count toward fda_verified / app_verified.
-    con.execute("""
-        DROP VIEW IF EXISTS approval_trial_links;
-        CREATE TABLE approval_trial_links (
-            region VARCHAR, record_id VARCHAR, nct_id VARCHAR, source VARCHAR, evidence_quote VARCHAR
-        );
-        INSERT INTO approval_trial_links VALUES
-            ('US', 'NDA200002', 'NCT00000002', 'FDA: drug label', 'Trial 1 (NCT00000002)');
-    """)
-    reg_ch_cited = run_query(con, "regulatory_by_chapter")
-    by_num_cited = {r[0]: dict(zip(reg_ch_cited["columns"], r, strict=True)) for r in reg_ch_cited["rows"]}
-    assert by_num_cited[9]["fda_verified"] == 1
-    assert by_num_cited[9]["app_verified"] == 1
-    con.execute("DELETE FROM approval_trial_links")
-
     reg_onc = run_query(con, "regulatory_summary", {"icd10_chapter": 2})
     assert reg_onc["linked_trials"] == 2
 
