@@ -514,10 +514,23 @@ REGULATORY_QUERIES = {
         LIMIT 12
     """,
     "regulatory_by_chapter": f"""
-        SELECT {_ICD10_CHAPTER_LIST}[c.icd10_chapter] AS label,
+        SELECT c.icd10_chapter AS chapter_num,
+               {_ICD10_CHAPTER_LIST}[c.icd10_chapter] AS label,
                COUNT(DISTINCT r.nct_id) AS total,
                COUNT(DISTINCT r.nct_id) FILTER (WHERE r.approval_status = 'Verified') AS app_verified,
                COUNT(DISTINCT r.nct_id) FILTER (WHERE r.approval_status = 'Possible') AS app_possible,
+               COUNT(DISTINCT r.nct_id) FILTER (
+                   WHERE r.approval_status = 'Verified' AND r.us_record_id <> ''
+               ) AS fda_verified,
+               COUNT(DISTINCT r.nct_id) FILTER (
+                   WHERE r.approval_status = 'Verified' AND r.eu_record_id <> ''
+               ) AS ema_verified,
+               COUNT(DISTINCT r.nct_id) FILTER (
+                   WHERE r.approval_status = 'Verified' AND r.ca_record_id <> ''
+               ) AS ca_verified,
+               COUNT(DISTINCT r.nct_id) FILTER (WHERE r.drug_approved_us) AS fda_drug,
+               COUNT(DISTINCT r.nct_id) FILTER (WHERE r.drug_approved_eu) AS ema_drug,
+               COUNT(DISTINCT r.nct_id) FILTER (WHERE r.drug_approved_ca) AS ca_drug,
                COUNT(DISTINCT r.nct_id) FILTER (WHERE r.eu_status IN ('Verified', 'Possible')) AS eu_linked,
                COUNT(DISTINCT r.nct_id) FILTER (WHERE r.ca_status IN ('Verified', 'Possible')) AS ca_linked
         FROM r
@@ -525,10 +538,10 @@ REGULATORY_QUERIES = {
         WHERE c.code_system = 'ICD10CM' AND c.icd10_chapter BETWEEN 1 AND {len(_ICD10_CHAPTERS)}
           AND (c.icd10_category IS NULL OR c.icd10_category NOT IN ({_HEALTHY_POPULATION_LIST}))
         GROUP BY c.icd10_chapter
-        ORDER BY 2 DESC, 1
+        ORDER BY 3 DESC, 2
         LIMIT 15
     """,
-    "regulatory_filter_options": """
+    "regulatory_filter_options": f"""
         SELECT 'year' AS kind, CAST(year(completion_date) AS VARCHAR) AS value, COUNT(*) AS count
         FROM reg_base
         WHERE completion_date IS NOT NULL AND year(completion_date) BETWEEN 2010 AND year(current_date) + 5
@@ -551,6 +564,15 @@ REGULATORY_QUERIES = {
             ORDER BY 2 DESC, 1
             LIMIT 60
         )
+        UNION ALL
+        SELECT 'icd10_chapter',
+               CAST(c.icd10_chapter AS VARCHAR) || '|' || {_ICD10_CHAPTER_LIST}[c.icd10_chapter],
+               COUNT(DISTINCT c.nct_id)
+        FROM study_condition_codes c
+        JOIN reg_base rb USING (nct_id)
+        WHERE c.code_system = 'ICD10CM' AND c.icd10_chapter BETWEEN 1 AND {len(_ICD10_CHAPTERS)}
+          AND (c.icd10_category IS NULL OR c.icd10_category NOT IN ({_HEALTHY_POPULATION_LIST}))
+        GROUP BY c.icd10_chapter
         ORDER BY 1, 2
     """,
     "regulatory_trials": """
@@ -666,6 +688,19 @@ drug_agg AS (
     FROM drug_links
     GROUP BY 1, 2
 ),
+app_trials AS (
+    SELECT DISTINCT region, record_id, nct_id
+    FROM ts_links
+    WHERE status IN ('Verified', 'Possible')
+    UNION
+    SELECT DISTINCT d.region, d.record_id, d.nct_id
+    FROM drug_links d
+    WHERE NOT EXISTS (
+        SELECT 1 FROM ts_links t
+        WHERE t.region = d.region AND t.record_id = d.record_id
+          AND t.status IN ('Verified', 'Possible')
+    )
+),
 app_base AS (
     SELECT
         a.agency,
@@ -744,7 +779,37 @@ APPROVAL_CATALOG_QUERIES = {
         GROUP BY 1
         ORDER BY (verified + possible + drug_only + unlinked) DESC, 1
     """,
-    "approvals_filter_options": """
+    "approvals_by_chapter": f"""
+        SELECT c.icd10_chapter AS chapter_num,
+               {_ICD10_CHAPTER_LIST}[c.icd10_chapter] AS label,
+               COUNT(DISTINCT ap.region || ':' || ap.record_id) AS total,
+               COUNT(DISTINCT ap.record_id) FILTER (WHERE ap.agency = 'FDA') AS fda_total,
+               COUNT(DISTINCT ap.record_id) FILTER (
+                   WHERE ap.agency = 'FDA' AND ap.link_tier = 'Verified'
+               ) AS fda_verified,
+               COUNT(DISTINCT ap.record_id) FILTER (WHERE ap.agency = 'EMA') AS ema_total,
+               COUNT(DISTINCT ap.record_id) FILTER (
+                   WHERE ap.agency = 'EMA' AND ap.link_tier = 'Verified'
+               ) AS ema_verified,
+               COUNT(DISTINCT ap.record_id) FILTER (WHERE ap.agency = 'Health Canada') AS ca_total,
+               COUNT(DISTINCT ap.record_id) FILTER (
+                   WHERE ap.agency = 'Health Canada' AND ap.link_tier = 'Verified'
+               ) AS ca_verified,
+               COUNT(DISTINCT ap.region || ':' || ap.record_id) FILTER (WHERE ap.link_tier = 'Verified') AS verified,
+               COUNT(DISTINCT ap.region || ':' || ap.record_id) FILTER (WHERE ap.link_tier = 'Possible') AS possible,
+               COUNT(DISTINCT ap.region || ':' || ap.record_id) FILTER (
+                   WHERE ap.link_tier = 'Drug-Level Only'
+               ) AS drug_only
+        FROM ap
+        JOIN app_trials t ON t.region = ap.region AND t.record_id = ap.record_id
+        JOIN study_condition_codes c ON c.nct_id = t.nct_id
+        WHERE c.code_system = 'ICD10CM' AND c.icd10_chapter BETWEEN 1 AND {len(_ICD10_CHAPTERS)}
+          AND (c.icd10_category IS NULL OR c.icd10_category NOT IN ({_HEALTHY_POPULATION_LIST}))
+        GROUP BY c.icd10_chapter
+        ORDER BY 3 DESC, 2
+        LIMIT 15
+    """,
+    "approvals_filter_options": f"""
         SELECT 'year' AS kind, CAST(approval_year AS VARCHAR) AS value, COUNT(*) AS count
         FROM regulatory_approvals
         WHERE approval_year BETWEEN 1938 AND year(current_date) + 1
@@ -759,6 +824,16 @@ APPROVAL_CATALOG_QUERIES = {
         FROM regulatory_approvals
         WHERE application_type IS NOT NULL AND application_type <> ''
         GROUP BY 2
+        UNION ALL
+        SELECT 'icd10_chapter',
+               CAST(c.icd10_chapter AS VARCHAR) || '|' || {_ICD10_CHAPTER_LIST}[c.icd10_chapter],
+               COUNT(DISTINCT a.region || ':' || a.record_id)
+        FROM app_base a
+        JOIN app_trials t ON t.region = a.region AND t.record_id = a.record_id
+        JOIN study_condition_codes c ON c.nct_id = t.nct_id
+        WHERE c.code_system = 'ICD10CM' AND c.icd10_chapter BETWEEN 1 AND {len(_ICD10_CHAPTERS)}
+          AND (c.icd10_category IS NULL OR c.icd10_category NOT IN ({_HEALTHY_POPULATION_LIST}))
+        GROUP BY c.icd10_chapter
         ORDER BY 1, 2
     """,
     "approvals_list": """
@@ -899,6 +974,13 @@ def _regulatory_study_cte(filters: dict):
     if filters.get("country"):
         clauses.append("EXISTS (SELECT 1 FROM study_locations l2 WHERE l2.nct_id = studies.nct_id AND l2.country = ?)")
         args.append(str(filters["country"]))
+    if filters.get("icd10_chapter"):
+        clauses.append(
+            "EXISTS (SELECT 1 FROM study_condition_codes c2 WHERE c2.nct_id = studies.nct_id"
+            " AND c2.code_system = 'ICD10CM' AND c2.icd10_chapter = ?"
+            f" AND (c2.icd10_category IS NULL OR c2.icd10_category NOT IN ({_HEALTHY_POPULATION_LIST})))"
+        )
+        args.append(int(filters["icd10_chapter"]))
     return f"WITH s AS (SELECT * FROM studies WHERE {' AND '.join(clauses)}) ", args
 
 
@@ -953,6 +1035,14 @@ def build_approval_catalog_where(filters: dict):
     if filters.get("link_tier"):
         clauses.append("link_tier = ?")
         args.append(str(filters["link_tier"]))
+    if filters.get("icd10_chapter"):
+        clauses.append(
+            "EXISTS (SELECT 1 FROM app_trials at2 JOIN study_condition_codes c2 ON c2.nct_id = at2.nct_id"
+            " WHERE at2.region = app_base.region AND at2.record_id = app_base.record_id"
+            " AND c2.code_system = 'ICD10CM' AND c2.icd10_chapter = ?"
+            f" AND (c2.icd10_category IS NULL OR c2.icd10_category NOT IN ({_HEALTHY_POPULATION_LIST})))"
+        )
+        args.append(int(filters["icd10_chapter"]))
     if filters.get("search"):
         clauses.append(
             "instr(lower(concat_ws(' ', record_id, brand_name, active_ingredients, sponsor, submission_class)), "
@@ -988,7 +1078,7 @@ def build_query(name: str, filters: dict = None):
             rid,
         ]
     if name == "approvals_filter_options":
-        return APPROVAL_CATALOG_QUERIES[name], []
+        return _APPROVAL_CATALOG_CTE.format(where="TRUE") + APPROVAL_CATALOG_QUERIES[name], []
     if name in APPROVAL_CATALOG_QUERIES:
         where, where_args = build_approval_catalog_where(filters)
         cte = _APPROVAL_CATALOG_CTE.format(where=where)

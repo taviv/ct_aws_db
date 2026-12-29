@@ -640,3 +640,136 @@ def test_approval_catalog_queries_empty_and_populated(settings, store, site_stor
     _, sup_label, _ = call(settings, store, name="approval_supporting_trials", region="US", record_id="NDA219999")
     assert {r[0] for r in sup_label["rows"]} == {"NCT00000100", "NCT99999999"}
     assert all(r[7] == "Label-Cited Verified" for r in sup_label["rows"])
+
+
+def test_icd10_chapter_panels_for_regulatory_and_approvals(tmp_path):
+    """ICD-10 chapter breakdown and filtering work on both Trials -> Approvals and Approvals -> Trials."""
+    import duckdb
+
+    from ct_pipeline.queries import run_query
+
+    con = duckdb.connect()
+    con.execute("""
+        CREATE TABLE studies (
+            nct_id VARCHAR, brief_title VARCHAR, acronym VARCHAR, phase_group VARCHAR,
+            overall_status VARCHAR, start_date DATE, completion_date DATE, lead_sponsor_name VARCHAR,
+            lead_sponsor_class VARCHAR, enrollment_count INTEGER
+        );
+        INSERT INTO studies VALUES
+            ('NCT00000001', 'Onc Trial', 'ONC1', 'PHASE3', 'COMPLETED',
+             DATE '2022-01-01', DATE '2025-05-01', 'PharmaA', 'INDUSTRY', 400),
+            ('NCT00000002', 'Cardio Trial', 'CV1', 'PHASE3', 'COMPLETED',
+             DATE '2022-01-01', DATE '2025-06-01', 'PharmaB', 'INDUSTRY', 500),
+            ('NCT00000003', 'Onc Trial 2', 'ONC2', 'PHASE3', 'COMPLETED',
+             DATE '2022-01-01', DATE '2025-07-01', 'PharmaC', 'INDUSTRY', 300);
+
+        CREATE TABLE study_locations (nct_id VARCHAR, country VARCHAR);
+        INSERT INTO study_locations VALUES ('NCT00000001', 'United States'), ('NCT00000002', 'United States');
+
+        CREATE TABLE study_condition_codes (
+            nct_id VARCHAR, code_system VARCHAR, code VARCHAR, label VARCHAR,
+            icd10_chapter INTEGER, icd10_category VARCHAR, via VARCHAR, match_type VARCHAR, evidence VARCHAR
+        );
+        INSERT INTO study_condition_codes VALUES
+            ('NCT00000001', 'ICD10CM', 'C34', 'Lung cancer', 2, 'C34', 'llm', 'exact', ''),
+            ('NCT00000002', 'ICD10CM', 'I10', 'Hypertension', 9, 'I10', 'llm', 'exact', ''),
+            ('NCT00000003', 'ICD10CM', 'C50', 'Breast cancer', 2, 'C50', 'llm', 'exact', '');
+
+        CREATE TABLE study_registry_links (
+            nct_id VARCHAR, region VARCHAR, source VARCHAR, record_id VARCHAR, status VARCHAR,
+            match_method VARCHAR, evidence_quote VARCHAR, reason VARCHAR, verified_by VARCHAR,
+            model VARCHAR, prompt_version VARCHAR, verified_at VARCHAR
+        );
+        CREATE TABLE study_approval_links (
+            nct_id VARCHAR, status VARCHAR, us_record_id VARCHAR, eu_record_id VARCHAR, ca_record_id VARCHAR,
+            evidence_quote VARCHAR, reason VARCHAR, flags VARCHAR, paper_pmid VARCHAR, paper_status VARCHAR,
+            met_primary_endpoint VARCHAR, shared_paper BOOLEAN, verified_by VARCHAR, model VARCHAR,
+            prompt_version VARCHAR, verified_at VARCHAR
+        );
+        INSERT INTO study_approval_links VALUES
+            ('NCT00000001', 'Verified', 'NDA200001', 'EMEA/H/C/000001', '', 'quote', '', '', '',
+             'Unverified', 'yes', FALSE, 'bedrock', 'm', 'v4', ''),
+            ('NCT00000002', 'Unverified', '', '', '', '', '', '', '',
+             'Unverified', 'none', FALSE, 'deterministic', '', 'v4', ''),
+            ('NCT00000003', 'Verified', '', '', '123456', 'quote', '', '', '',
+             'Unverified', 'yes', FALSE, 'bedrock', 'm', 'v4', '');
+
+        CREATE TABLE study_drug_products (
+            nct_id VARCHAR, name_in_trial VARCHAR, generic_name VARCHAR, company_codes VARCHAR,
+            treatment_type VARCHAR, acts_on VARCHAR, match_us VARCHAR, brand_us VARCHAR,
+            record_us VARCHAR, approved_us VARCHAR, match_eu VARCHAR, brand_eu VARCHAR,
+            record_eu VARCHAR, approved_eu VARCHAR, match_ca VARCHAR, brand_ca VARCHAR,
+            record_ca VARCHAR, approved_ca VARCHAR
+        );
+        INSERT INTO study_drug_products VALUES
+            ('NCT00000001', 'DrugA', 'druga', '', 'small molecule', '',
+             'own product', 'DRUGA', 'NDA200001', '2025-08-01',
+             'own product', 'DRUGA', 'EMEA/H/C/000001', '2025-09-01',
+             'none found', '', '', ''),
+            ('NCT00000002', 'DrugB', 'drugb', '', 'small molecule', '',
+             'same drug', 'DRUGB', 'NDA200002', '2025-08-01',
+             'none found', '', '', '',
+             'none found', '', '', ''),
+            ('NCT00000003', 'DrugC', 'drugc', '', 'monoclonal antibody', '',
+             'none found', '', '', '',
+             'none found', '', '', '',
+             'own product', 'DRUGC', '123456', '2025-10-01');
+
+        CREATE TABLE regulatory_approvals (
+            agency VARCHAR, region VARCHAR, record_id VARCHAR, application_type VARCHAR,
+            submission_class VARCHAR, is_novel BOOLEAN, brand_name VARCHAR, active_ingredients VARCHAR,
+            sponsor VARCHAR, approval_date VARCHAR, approval_year INTEGER, marketing_status VARCHAR, url VARCHAR
+        );
+        INSERT INTO regulatory_approvals VALUES
+            ('FDA', 'US', 'NDA200001', 'NDA', 'TYPE 1', TRUE,
+             'DRUGA', 'DRUGA', 'PharmaA', '2025-08-01', 2025, 'Rx', ''),
+            ('EMA', 'EU', 'EMEA/H/C/000001', 'EPAR', 'New', TRUE,
+             'DRUGA', 'DRUGA', 'PharmaA', '2025-09-01', 2025, 'Auth', ''),
+            ('FDA', 'US', 'NDA200002', 'NDA', 'TYPE 3', FALSE,
+             'DRUGB', 'DRUGB', 'PharmaB', '2025-08-01', 2025, 'Rx', ''),
+            ('Health Canada', 'CA', '123456', 'NDS', 'NDS', TRUE,
+             'DRUGC', 'DRUGC', 'PharmaC', '2025-10-01', 2025, 'Auth', '');
+    """)
+
+    # 1. Trials -> Approvals: per-authority counts by ICD-10 chapter + chapter filter.
+    reg_ch = run_query(con, "regulatory_by_chapter")
+    by_num = {r[0]: dict(zip(reg_ch["columns"], r, strict=True)) for r in reg_ch["rows"]}
+    assert set(by_num) == {2, 9}
+    assert by_num[2]["total"] == 2
+    assert by_num[2]["fda_verified"] == 1
+    assert by_num[2]["ema_verified"] == 1
+    assert by_num[2]["ca_verified"] == 1
+    assert by_num[9]["total"] == 1
+    assert by_num[9]["fda_verified"] == 0
+    assert by_num[9]["fda_drug"] == 1
+
+    reg_onc = run_query(con, "regulatory_summary", {"icd10_chapter": 2})
+    assert reg_onc["linked_trials"] == 2
+
+    reg_opts = run_query(con, "regulatory_filter_options")
+    assert any(r[0] == "icd10_chapter" and r[1].startswith("2|") for r in reg_opts["rows"])
+
+    # 2. Approvals -> Trials: per-authority counts & Verified counts by ICD-10 chapter + chapter filter.
+    app_ch = run_query(con, "approvals_by_chapter")
+    app_by_num = {r[0]: dict(zip(app_ch["columns"], r, strict=True)) for r in app_ch["rows"]}
+    assert set(app_by_num) == {2, 9}
+    assert app_by_num[2]["total"] == 3  # FDA + EMA + Health Canada
+    assert app_by_num[2]["fda_total"] == 1 and app_by_num[2]["fda_verified"] == 1
+    assert app_by_num[2]["ema_total"] == 1 and app_by_num[2]["ema_verified"] == 1
+    assert app_by_num[2]["ca_total"] == 1 and app_by_num[2]["ca_verified"] == 1
+    assert app_by_num[9]["total"] == 1
+    assert app_by_num[9]["fda_total"] == 1 and app_by_num[9]["fda_verified"] == 0
+    assert app_by_num[9]["drug_only"] == 1
+
+    app_onc = run_query(con, "approvals_summary", {"icd10_chapter": 2})
+    assert app_onc["total_approvals"] == 3
+    assert app_onc["verified"] == 3
+
+    app_opts = run_query(con, "approvals_filter_options")
+    assert any(r[0] == "icd10_chapter" and r[1].startswith("2|") for r in app_opts["rows"])
+
+    # 3. API request parsing passes icd10_chapter as int.
+    name, filters = query_api.parse_request(
+        {"queryStringParameters": {"name": "approvals_by_chapter", "icd10_chapter": "2"}}
+    )
+    assert name == "approvals_by_chapter" and filters == {"icd10_chapter": 2}

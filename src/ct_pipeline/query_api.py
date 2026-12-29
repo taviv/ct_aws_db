@@ -98,6 +98,7 @@ def parse_request(event: dict):
         "application_type": params.get("application_type") or None,
         "novel_only": _bool(params.get("novel_only")),
         "link_tier": params.get("link_tier") or None,
+        "icd10_chapter": int(params["icd10_chapter"]) if params.get("icd10_chapter") else None,
         "limit": int(params["limit"]) if params.get("limit") else None,
         "offset": int(params["offset"]) if params.get("offset") is not None and params.get("offset") != "" else None,
     }
