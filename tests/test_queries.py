@@ -739,6 +739,9 @@ def test_icd10_chapter_panels_for_regulatory_and_approvals(tmp_path):
     assert by_num[2]["fda_verified"] == 1
     assert by_num[2]["ema_verified"] == 1
     assert by_num[2]["ca_verified"] == 1
+    assert by_num[2]["fda_ver_pos"] == 1
+    assert by_num[2]["ema_ver_pos"] == 1
+    assert by_num[2]["ca_ver_pos"] == 1
     assert by_num[9]["total"] == 1
     assert by_num[9]["fda_verified"] == 0
     assert by_num[9]["fda_drug"] == 1

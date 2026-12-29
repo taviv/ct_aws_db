@@ -272,6 +272,12 @@
     </select>
   </div>
   <div class="filter-group">
+    <label for="f-sponsor">Sponsor Class</label>
+    <select id="f-sponsor">
+      <option value="">All sponsors</option>
+    </select>
+  </div>
+  <div class="filter-group">
     <label for="f-status">Trial Status</label>
     <select id="f-status">
       <option value="">All statuses</option>
@@ -364,7 +370,8 @@
       <div class="subtitle" id="icd-chart-sub">Share of Phase 3 trials in each ICD-10 chapter with a Verified trial-specific approval by FDA, EMA, and Health Canada (click a bar to filter)</div>
     </div>
     <div class="tabs" id="icd-tabs">
-      <button class="tab-btn active" data-mode="trial_rate">Trial-Specific Rate (%)</button>
+      <button class="tab-btn active" data-mode="trial_rate">Verified Rate (%)</button>
+      <button class="tab-btn" data-mode="ver_pos_rate">Verified + Possible (%)</button>
       <button class="tab-btn" data-mode="drug_rate">Drug-Level Rate (%)</button>
       <button class="tab-btn" data-mode="counts">Trial Counts</button>
     </div>
@@ -440,6 +447,7 @@ function getFilters() {
   return {
     country: document.getElementById('f-country').value,
     phase: document.getElementById('f-phase').value,
+    sponsor_class: document.getElementById('f-sponsor').value,
     status: document.getElementById('f-status').value,
     year: document.getElementById('f-year').value,
     approval_status: document.getElementById('f-approval').value,
@@ -845,9 +853,9 @@ function renderIcdChart() {
         },
       },
     });
-  } else if (icdMode === 'drug_rate') {
-    titleEl.textContent = 'Drug-Level Approval Rate (%) by ICD-10 Chapter & Authority';
-    subEl.textContent = 'Percent of Phase 3 trials in each ICD-10 chapter testing a drug approved by FDA, EMA, or Health Canada (molecule-level, click to filter)';
+  } else if (icdMode === 'ver_pos_rate') {
+    titleEl.textContent = 'Verified + Possible Approval Rate (%) by ICD-10 Chapter & Authority';
+    subEl.textContent = 'Percent of Phase 3 trials in each ICD-10 chapter with a Verified or Possible approval by FDA, EMA, or Health Canada (closest to BIO/Informa upper bound; click to filter)';
     const rate = (n, d) => (d ? Number(((n / d) * 100).toFixed(1)) : 0);
     charts.icd = new Chart(document.getElementById('ch-icd'), {
       type: 'bar',
@@ -857,6 +865,43 @@ function renderIcdChart() {
           { label: 'FDA (US)', data: rows.map(r => rate(r[8], r[2])), raw: rows.map(r => r[8]), backgroundColor: '#5b8def' },
           { label: 'EMA (EU)', data: rows.map(r => rate(r[9], r[2])), raw: rows.map(r => r[9]), backgroundColor: '#34d399' },
           { label: 'Health Canada', data: rows.map(r => rate(r[10], r[2])), raw: rows.map(r => r[10]), backgroundColor: '#fbbf24' },
+        ],
+      },
+      options: {
+        indexAxis: 'y',
+        responsive: true,
+        maintainAspectRatio: false,
+        onClick,
+        scales: {
+          x: { ticks: { ...CHART_TICK, callback: v => v + '%' }, grid: CHART_GRID, beginAtZero: true },
+          y: { ticks: CHART_TICK, grid: { display: false } },
+        },
+        plugins: {
+          legend: { position: 'bottom', labels: { color: '#e6e8ef', boxWidth: 12, font: { size: 11 } } },
+          tooltip: {
+            callbacks: {
+              label: ctx => {
+                const raw = ctx.dataset.raw[ctx.dataIndex];
+                const tot = rows[ctx.dataIndex][2];
+                return `${ctx.dataset.label}: ${ctx.parsed.x}% (${fmt(raw)} / ${fmt(tot)} trials)`;
+              },
+            },
+          },
+        },
+      },
+    });
+  } else if (icdMode === 'drug_rate') {
+    titleEl.textContent = 'Drug-Level Approval Rate (%) by ICD-10 Chapter & Authority';
+    subEl.textContent = 'Percent of Phase 3 trials in each ICD-10 chapter testing a drug approved by FDA, EMA, or Health Canada (molecule-level, click to filter)';
+    const rate = (n, d) => (d ? Number(((n / d) * 100).toFixed(1)) : 0);
+    charts.icd = new Chart(document.getElementById('ch-icd'), {
+      type: 'bar',
+      data: {
+        labels,
+        datasets: [
+          { label: 'FDA (US)', data: rows.map(r => rate(r[11], r[2])), raw: rows.map(r => r[11]), backgroundColor: '#5b8def' },
+          { label: 'EMA (EU)', data: rows.map(r => rate(r[12], r[2])), raw: rows.map(r => r[12]), backgroundColor: '#34d399' },
+          { label: 'Health Canada', data: rows.map(r => rate(r[13], r[2])), raw: rows.map(r => r[13]), backgroundColor: '#fbbf24' },
         ],
       },
       options: {
@@ -946,13 +991,17 @@ async function applyFilters(resetPage = true) {
 async function init() {
   try {
     const opts = await apiQuery('regulatory_filter_options');
-    const byKind = { year: [], status: [], country: [], icd10_chapter: [] };
+    const byKind = { year: [], status: [], sponsor_class: [], country: [], icd10_chapter: [] };
     for (const r of opts.rows || []) {
       if (byKind[r[0]]) byKind[r[0]].push({ value: r[1], count: r[2] });
     }
     const cSel = document.getElementById('f-country');
     byKind.country.sort((a, b) => b.count - a.count).forEach(o => {
       cSel.add(new Option(`${o.value} (${fmt(o.count)})`, o.value));
+    });
+    const spSel = document.getElementById('f-sponsor');
+    byKind.sponsor_class.sort((a, b) => b.count - a.count).forEach(o => {
+      spSel.add(new Option(`${o.value} (${fmt(o.count)})`, o.value));
     });
     const ySel = document.getElementById('f-year');
     byKind.year.sort((a, b) => Number(b.value) - Number(a.value)).forEach(o => {
@@ -973,7 +1022,7 @@ async function init() {
 
   document.getElementById('btn-apply').addEventListener('click', () => applyFilters(true));
   document.getElementById('btn-reset').addEventListener('click', () => {
-    ['f-country', 'f-phase', 'f-status', 'f-year', 'f-approval', 'f-chapter', 'f-search'].forEach(id => {
+    ['f-country', 'f-phase', 'f-sponsor', 'f-status', 'f-year', 'f-approval', 'f-chapter', 'f-search'].forEach(id => {
       document.getElementById(id).value = '';
     });
     applyFilters(true);
@@ -981,7 +1030,7 @@ async function init() {
   document.getElementById('f-search').addEventListener('keydown', e => {
     if (e.key === 'Enter') applyFilters(true);
   });
-  ['f-country', 'f-phase', 'f-status', 'f-year', 'f-approval', 'f-chapter'].forEach(id => {
+  ['f-country', 'f-phase', 'f-sponsor', 'f-status', 'f-year', 'f-approval', 'f-chapter'].forEach(id => {
     document.getElementById(id).addEventListener('change', () => applyFilters(true));
   });
   document.querySelectorAll('#right-tabs .tab-btn').forEach(btn => {

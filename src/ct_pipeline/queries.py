@@ -528,6 +528,15 @@ REGULATORY_QUERIES = {
                COUNT(DISTINCT r.nct_id) FILTER (
                    WHERE r.approval_status = 'Verified' AND r.ca_record_id <> ''
                ) AS ca_verified,
+               COUNT(DISTINCT r.nct_id) FILTER (
+                   WHERE r.approval_status IN ('Verified', 'Possible') AND r.us_record_id <> ''
+               ) AS fda_ver_pos,
+               COUNT(DISTINCT r.nct_id) FILTER (
+                   WHERE r.approval_status IN ('Verified', 'Possible') AND r.eu_record_id <> ''
+               ) AS ema_ver_pos,
+               COUNT(DISTINCT r.nct_id) FILTER (
+                   WHERE r.approval_status IN ('Verified', 'Possible') AND r.ca_record_id <> ''
+               ) AS ca_ver_pos,
                COUNT(DISTINCT r.nct_id) FILTER (WHERE r.drug_approved_us) AS fda_drug,
                COUNT(DISTINCT r.nct_id) FILTER (WHERE r.drug_approved_eu) AS ema_drug,
                COUNT(DISTINCT r.nct_id) FILTER (WHERE r.drug_approved_ca) AS ca_drug,
