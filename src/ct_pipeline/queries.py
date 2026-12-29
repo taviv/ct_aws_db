@@ -517,10 +517,14 @@ REGULATORY_QUERIES = {
         SELECT c.icd10_chapter AS chapter_num,
                {_ICD10_CHAPTER_LIST}[c.icd10_chapter] AS label,
                COUNT(DISTINCT r.nct_id) AS total,
-               COUNT(DISTINCT r.nct_id) FILTER (WHERE r.approval_status = 'Verified') AS app_verified,
+               COUNT(DISTINCT r.nct_id) FILTER (
+                   WHERE r.approval_status = 'Verified'
+                      OR EXISTS (SELECT 1 FROM approval_trial_links l WHERE l.nct_id = r.nct_id)
+               ) AS app_verified,
                COUNT(DISTINCT r.nct_id) FILTER (WHERE r.approval_status = 'Possible') AS app_possible,
                COUNT(DISTINCT r.nct_id) FILTER (
-                   WHERE r.approval_status = 'Verified' AND r.us_record_id <> ''
+                   WHERE (r.approval_status = 'Verified' AND r.us_record_id <> '')
+                      OR EXISTS (SELECT 1 FROM approval_trial_links l WHERE l.region = 'US' AND l.nct_id = r.nct_id)
                ) AS fda_verified,
                COUNT(DISTINCT r.nct_id) FILTER (
                    WHERE r.approval_status = 'Verified' AND r.eu_record_id <> ''
