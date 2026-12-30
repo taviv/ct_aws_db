@@ -3,246 +3,136 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Clinical Trial Duration Dashboard</title>
+  <title>Trial Duration · Clinical Trials Analytics</title>
   <script src="analytics.js" defer></script>
-  <script src="https://cdnjs.cloudflare.com/ajax/libs/Chart.js/4.4.1/chart.umd.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.7/dist/chart.umd.min.js"></script>
+  <link rel="stylesheet" href="theme.css" />
+  <script src="shell.js"></script>
   <style>
-    :root {
-      --bg:      #0f1117;
-      --surface: #1a1d27;
-      --border:  #2a2d3e;
-      --text:    #e2e8f0;
-      --muted:   #8892a4;
-      --accent:  #6366f1;
-      --green:   #22c55e;
-      --yellow:  #eab308;
-      --red:     #ef4444;
-      --blue:    #3b82f6;
-      --teal:    #14b8a6;
-    }
-    * { box-sizing: border-box; margin: 0; padding: 0; }
-    body {
-      font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
-      background: var(--bg); color: var(--text); min-height: 100vh;
-    }
-
-    /* Header */
-    header {
-      background: var(--surface);
-      border-bottom: 1px solid var(--border);
-      padding: 18px 32px;
-      display: flex; align-items: center; justify-content: space-between;
-    }
-    header h1 { font-size: 1.25rem; font-weight: 700; }
-    header p  { font-size: 0.8rem; color: var(--muted); margin-top: 2px; }
-    #refresh-btn {
-      background: var(--accent); color: #fff; border: none;
-      padding: 8px 18px; border-radius: 6px; cursor: pointer;
-      font-size: 0.85rem; font-weight: 600; transition: opacity .2s;
-    }
-    #refresh-btn:hover { opacity: .85; }
-    #refresh-btn:disabled { opacity: .5; cursor: not-allowed; }
-
-    /* Nav */
-    nav {
-      background: var(--bg);
-      border-bottom: 1px solid var(--border);
-      padding: 0 32px;
-      display: flex; gap: 4px;
-    }
-    nav a {
-      display: inline-block; padding: 10px 16px;
-      font-size: 0.82rem; font-weight: 600; text-decoration: none;
-      color: var(--muted); border-bottom: 2px solid transparent;
-      transition: color .15s, border-color .15s;
-    }
-    nav a:hover { color: var(--text); }
-    nav a.active { color: var(--accent); border-bottom-color: var(--accent); }
-
-    /* Filter bar */
     .filters {
       background: var(--surface);
-      border-bottom: 1px solid var(--border);
-      padding: 14px 32px;
-      display: flex; align-items: center; gap: 20px; flex-wrap: wrap;
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 14px 18px;
+      margin: 20px auto 0;
+      max-width: var(--max-w);
+      display: flex; align-items: center; gap: 16px; flex-wrap: wrap;
+      box-shadow: var(--shadow-card);
     }
-    .filter-group {
-      display: flex; align-items: center; gap: 8px;
-    }
+    .filter-group { display: flex; align-items: center; gap: 8px; }
     .filter-group label {
-      font-size: 0.78rem; color: var(--muted);
-      text-transform: uppercase; letter-spacing: .05em; white-space: nowrap;
+      font-family: var(--font-mono); font-size: 0.7rem; color: var(--ink-muted);
+      text-transform: uppercase; letter-spacing: .06em; white-space: nowrap;
     }
-    .filters select, .filters input[type=text] {
-      background: var(--bg); color: var(--text);
-      border: 1px solid var(--border); border-radius: 6px;
-      padding: 6px 10px; font-size: 0.84rem; outline: none;
-      min-width: 140px;
-    }
-    .filters select:focus, .filters input[type=text]:focus {
-      border-color: var(--accent);
-    }
-    .toggle-wrap {
-      display: flex; align-items: center; gap: 8px;
-    }
-    /* Toggle switch */
+    .filters select, .filters input[type=text] { min-width: 140px; }
+    .toggle-wrap { display: flex; align-items: center; gap: 8px; }
     .toggle { position: relative; display: inline-block; width: 40px; height: 22px; }
     .toggle input { opacity: 0; width: 0; height: 0; }
     .toggle-slider {
-      position: absolute; inset: 0; background: var(--border);
+      position: absolute; inset: 0; background: var(--border-strong);
       border-radius: 22px; cursor: pointer; transition: background .2s;
     }
     .toggle-slider:before {
       content: ""; position: absolute;
       width: 16px; height: 16px; left: 3px; bottom: 3px;
-      background: var(--muted); border-radius: 50%; transition: transform .2s, background .2s;
+      background: #fff; border-radius: 50%; transition: transform .2s;
     }
-    .toggle input:checked + .toggle-slider { background: var(--accent); }
-    .toggle input:checked + .toggle-slider:before {
-      transform: translateX(18px); background: #fff;
-    }
-    .toggle-label { font-size: 0.82rem; color: var(--text); }
+    .toggle input:checked + .toggle-slider { background: var(--teal); }
+    .toggle input:checked + .toggle-slider:before { transform: translateX(18px); }
+    .toggle-label { font-size: 0.82rem; color: var(--ink); }
 
-    #apply-btn {
-      background: var(--accent); color: #fff; border: none;
-      padding: 7px 20px; border-radius: 6px; cursor: pointer;
-      font-size: 0.84rem; font-weight: 600; transition: opacity .2s; white-space: nowrap;
+    #apply-btn, #refresh-btn {
+      background: var(--teal); color: #fff; border: none;
+      padding: 7px 16px; border-radius: 6px; cursor: pointer;
+      font-size: 0.82rem; font-weight: 600; white-space: nowrap;
     }
-    #apply-btn:hover { opacity: .85; }
+    #apply-btn:hover, #refresh-btn:hover { background: var(--teal-dark); }
     #clear-btn {
-      background: transparent; color: var(--muted); border: 1px solid var(--border);
-      padding: 7px 14px; border-radius: 6px; cursor: pointer;
-      font-size: 0.84rem; transition: border-color .2s;
+      background: var(--surface); color: var(--ink-secondary); border: 1px solid var(--border-strong);
+      padding: 7px 14px; border-radius: 6px; cursor: pointer; font-size: 0.82rem;
     }
-    #clear-btn:hover { border-color: var(--text); color: var(--text); }
+    #clear-btn:hover { border-color: var(--ink-secondary); color: var(--ink); }
 
-    /* Layout */
-    main { max-width: 1400px; margin: 0 auto; padding: 28px 24px; }
+    main { max-width: var(--max-w); width: 100%; margin: 0 auto; padding: 22px 28px 56px; flex: 1; }
 
-    /* Summary cards */
     .cards {
-      display: grid;
-      grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));
-      gap: 16px; margin-bottom: 28px;
+      display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
+      gap: 14px; margin-bottom: 24px;
     }
     .card {
-      background: var(--surface); border: 1px solid var(--border);
-      border-radius: 10px; padding: 20px 18px;
+      background: var(--surface); border: 1px solid var(--border); border-top: 3px solid var(--teal);
+      border-radius: var(--radius); padding: 16px 18px; box-shadow: var(--shadow-card);
     }
     .card .label {
-      font-size: 0.72rem; color: var(--muted);
-      text-transform: uppercase; letter-spacing: .06em; margin-bottom: 8px;
+      font-size: 0.7rem; font-weight: 600; color: var(--ink-muted);
+      text-transform: uppercase; letter-spacing: .06em; margin-bottom: 6px;
     }
-    .card .value { font-size: 1.75rem; font-weight: 700; line-height: 1; }
-    .card .sub   { font-size: 0.72rem; color: var(--muted); margin-top: 5px; }
-    .card.accent .value { color: var(--accent); }
-    .card.green  .value { color: var(--green);  }
-    .card.blue   .value { color: var(--blue);   }
-    .card.yellow .value { color: var(--yellow); }
-    .card.teal   .value { color: var(--teal);   }
+    .card .value { font-family: var(--font-mono); font-variant-numeric: tabular-nums; font-size: 1.65rem; font-weight: 600; line-height: 1.1; color: var(--ink); }
+    .card .sub   { font-size: 0.75rem; color: var(--ink-muted); margin-top: 5px; }
+    .card.accent .value { color: var(--teal-dark); }
+    .card.green  .value { color: var(--teal); }
+    .card.blue   .value { color: var(--navy); }
+    .card.yellow .value { color: var(--amber); }
+    .card.teal   .value { color: var(--cerulean); }
 
-    /* Chart grid */
-    .chart-row {
-      display: grid; gap: 20px; margin-bottom: 24px;
-    }
-    .chart-row.one   { grid-template-columns: 1fr; }
-    .chart-row.two   { grid-template-columns: 3fr 2fr; }
-    .chart-box {
+    .chart-row { display: grid; gap: 18px; margin-bottom: 20px; }
+    .chart-row.one { grid-template-columns: 1fr; }
+    .chart-row.two { grid-template-columns: 3fr 2fr; }
+    .chart-box, .table-box {
       background: var(--surface); border: 1px solid var(--border);
-      border-radius: 10px; padding: 20px;
+      border-radius: var(--radius); padding: 20px 22px; box-shadow: var(--shadow-card);
     }
-    .chart-box h2 {
-      font-size: 0.82rem; font-weight: 600; color: var(--muted);
-      text-transform: uppercase; letter-spacing: .06em; margin-bottom: 16px;
+    .table-box { overflow-x: auto; }
+    .chart-box h2, .table-box h2 {
+      font-family: var(--font-serif); font-size: 1.12rem; font-weight: 500;
+      color: var(--ink); margin-bottom: 12px;
     }
     .chart-box canvas { width: 100% !important; }
-    .chart-note { font-size: 0.78rem; color: var(--muted); margin: -8px 0 12px; }
+    .chart-note { font-size: 0.8rem; color: var(--ink-muted); margin: -6px 0 12px; }
 
-    /* Table */
-    .table-box {
-      background: var(--surface); border: 1px solid var(--border);
-      border-radius: 10px; padding: 20px; overflow-x: auto;
-    }
-    .table-box h2 {
-      font-size: 0.82rem; font-weight: 600; color: var(--muted);
-      text-transform: uppercase; letter-spacing: .06em; margin-bottom: 16px;
-    }
-    table { width: 100%; border-collapse: collapse; font-size: 0.82rem; }
+    table { width: 100%; border-collapse: collapse; font-size: 0.83rem; }
     th {
-      text-align: left; padding: 8px 12px;
-      border-bottom: 1px solid var(--border);
-      color: var(--muted); font-weight: 600;
-      text-transform: uppercase; font-size: 0.7rem; letter-spacing: .05em;
+      text-align: left; padding: 9px 11px; border-bottom: 1px solid var(--border-strong);
+      font-family: var(--font-mono); color: var(--ink-muted); font-weight: 600;
+      text-transform: uppercase; font-size: 0.7rem; letter-spacing: .05em; background: var(--paper);
     }
-    td { padding: 9px 12px; border-bottom: 1px solid var(--border); }
-    tr:last-child td { border-bottom: none; }
-    tr:hover td { background: rgba(99,102,241,.06); }
+    td { padding: 9px 11px; border-bottom: 1px solid var(--paper-subtle); }
+    tr:hover td { background: var(--paper-subtle); }
 
-    .dur-bar-wrap {
-      display: flex; align-items: center; gap: 8px;
-    }
-    .dur-bar-bg {
-      flex: 1; background: var(--border); border-radius: 3px; height: 6px;
-      min-width: 60px; max-width: 120px;
-    }
-    .dur-bar-fill {
-      height: 6px; border-radius: 3px; background: var(--accent);
-      transition: width .3s;
-    }
-    .dur-val { font-weight: 600; white-space: nowrap; }
-
-    .hv-yes { color: var(--green); font-weight: 600; }
-    .hv-no  { color: var(--muted); }
-
+    .dur-bar-wrap { display: flex; align-items: center; gap: 8px; }
+    .dur-bar-bg { flex: 1; background: var(--paper-subtle); border-radius: 3px; height: 6px; min-width: 60px; max-width: 120px; }
+    .dur-bar-fill { height: 6px; border-radius: 3px; background: var(--teal); transition: width .3s; }
+    .dur-val { font-family: var(--font-mono); font-weight: 600; white-space: nowrap; }
+    .hv-yes { color: var(--teal-dark); font-weight: 600; }
+    .hv-no  { color: var(--ink-muted); }
     .mc-badge {
-      display: inline-block; padding: 1px 6px; border-radius: 4px;
-      font-size: 0.68rem; font-weight: 600;
-      background: rgba(99,102,241,.2); color: var(--accent);
+      display: inline-block; padding: 2px 7px; border-radius: 999px;
+      font-family: var(--font-mono); font-size: 0.68rem; font-weight: 500;
+      background: var(--teal-soft); color: var(--teal-dark);
     }
-
-    /* Loading / error */
     .spinner {
       display: inline-block; width: 13px; height: 13px;
-      border: 2px solid rgba(255,255,255,.2);
-      border-top-color: #fff; border-radius: 50%;
-      animation: spin .6s linear infinite; margin-right: 6px;
-      vertical-align: middle;
+      border: 2px solid rgba(255,255,255,.3); border-top-color: #fff;
+      border-radius: 50%; animation: spin .6s linear infinite; margin-right: 6px; vertical-align: middle;
     }
     @keyframes spin { to { transform: rotate(360deg); } }
-    .error-msg { color: var(--red); font-size: 0.82rem; padding: 12px 0; }
-    .status-bar {
-      font-size: 0.78rem; color: var(--muted); padding: 10px 0 0;
-      min-height: 24px;
-    }
+    .error-msg { color: var(--crimson); font-size: 0.82rem; padding: 12px 0; }
+    .status-bar { font-family: var(--font-mono); font-size: 0.75rem; color: var(--ink-muted); padding: 6px 0 0; min-height: 22px; }
 
     @media (max-width: 768px) {
       .chart-row.two { grid-template-columns: 1fr; }
-      .filters { padding: 12px 16px; }
-      header { padding: 14px 16px; }
-      main { padding: 16px 12px; }
+      main { padding: 16px; }
     }
   </style>
 </head>
 <body>
-
-<header>
-  <div>
-    <h1>&#9203; Clinical Trial Duration Dashboard</h1>
-    <p id="last-updated">Completed trials only &mdash; filtered by your selections below</p>
+<div id="ct-shell-top"></div>
+<div style="padding:0 28px">
+  <div style="max-width:var(--max-w);margin:20px auto 0;display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap">
+    <p id="last-updated" style="font-size:0.84rem;color:var(--ink-secondary)">Completed trials only &mdash; filtered by your selections below</p>
+    <button id="refresh-btn" onclick="applyFilters()">&#8635; Refresh</button>
   </div>
-  <button id="refresh-btn" onclick="applyFilters()">&#8635; Refresh</button>
-</header>
-
-<nav>
-  <a href="dashboard.html">Overview</a>
-  <a href="dashboard_duration.html" class="active">Study Duration</a>
-  <a href="dashboard_llm.html">LLM Coding</a>
-  <a href="dashboard_eval.html">Coding Eval</a>
-  <a href="dashboard_trials.html">Cancer Trials</a>
-  <a href="dashboard_burden.html">Trials vs Burden</a>
-  <a href="dashboard_regulatory.html">Trials → Approvals</a>
-  <a href="dashboard_approvals.html">Approvals → Trials</a>
-</nav>
+</div>
 
 <!-- Filter bar -->
 <div class="filters">
@@ -519,8 +409,8 @@ function updateHistogram(rows) {
         },
       },
       scales: {
-        x: { ticks: { color: '#8892a4' }, grid: { color: '#2a2d3e' } },
-        y: { ticks: { color: '#8892a4' }, grid: { color: '#2a2d3e' } },
+        x: { ticks: { color: '#525b68' }, grid: { color: '#ece8e1' } },
+        y: { ticks: { color: '#525b68' }, grid: { color: '#ece8e1' } },
       },
     },
   });
@@ -558,11 +448,11 @@ function updateYearChart(rows) {
         },
       },
       scales: {
-        x: { ticks: { color: '#8892a4' }, grid: { color: '#2a2d3e' } },
+        x: { ticks: { color: '#525b68' }, grid: { color: '#ece8e1' } },
         y: {
-          ticks: { color: '#8892a4' },
-          grid: { color: '#2a2d3e' },
-          title: { display: true, text: 'Days', color: '#8892a4', font: { size: 11 } },
+          ticks: { color: '#525b68' },
+          grid: { color: '#ece8e1' },
+          title: { display: true, text: 'Days', color: '#525b68', font: { size: 11 } },
         },
       },
     },
@@ -604,10 +494,10 @@ function updateSponsorChart(rows) {
       },
       scales: {
         x: {
-          ticks: { color: '#8892a4' }, grid: { color: '#2a2d3e' },
-          title: { display: true, text: 'Avg Days', color: '#8892a4', font: { size: 11 } },
+          ticks: { color: '#525b68' }, grid: { color: '#ece8e1' },
+          title: { display: true, text: 'Avg Days', color: '#525b68', font: { size: 11 } },
         },
-        y: { ticks: { color: '#8892a4' }, grid: { display: false } },
+        y: { ticks: { color: '#525b68' }, grid: { display: false } },
       },
     },
   });
@@ -616,7 +506,7 @@ function updateSponsorChart(rows) {
 // ---------------------------------------------------------------------------
 // Duration by ICD-10 chapter (static, not affected by the filters above)
 // ---------------------------------------------------------------------------
-const AXIS = { ticks: { color: '#8892a4' }, grid: { color: '#2a2d3e' } };
+const AXIS = { ticks: { color: '#525b68' }, grid: { color: '#ece8e1' } };
 
 async function loadConditionPanels() {
   let d;
@@ -653,7 +543,7 @@ async function loadConditionPanels() {
     options: {
       indexAxis: 'y', responsive: true,
       plugins: {
-        legend: { labels: { color: '#8892a4' } },
+        legend: { labels: { color: '#525b68' } },
         tooltip: { callbacks: {
           label: ctx => ` ${ctx.dataset.label}: ${ctx.parsed.x.toLocaleString()} days`,
           afterBody: items => {
@@ -665,8 +555,8 @@ async function loadConditionPanels() {
         } },
       },
       scales: {
-        x: { ...AXIS, title: { display: true, text: 'Median days', color: '#8892a4', font: { size: 11 } } },
-        y: { ticks: { color: '#8892a4', autoSkip: false }, grid: { display: false } },
+        x: { ...AXIS, title: { display: true, text: 'Median days', color: '#525b68', font: { size: 11 } } },
+        y: { ticks: { color: '#525b68', autoSkip: false }, grid: { display: false } },
       },
     },
   });
@@ -692,8 +582,8 @@ async function loadConditionPanels() {
         } } },
       },
       scales: {
-        x: { ...AXIS, title: { display: true, text: 'Time ratio (1 = no difference)', color: '#8892a4', font: { size: 11 } } },
-        y: { ticks: { color: '#8892a4', autoSkip: false }, grid: { display: false } },
+        x: { ...AXIS, title: { display: true, text: 'Time ratio (1 = no difference)', color: '#525b68', font: { size: 11 } } },
+        y: { ticks: { color: '#525b68', autoSkip: false }, grid: { display: false } },
       },
     },
   });
@@ -841,6 +731,13 @@ async function init() {
 }
 
 document.addEventListener('DOMContentLoaded', init);
+CTShell.renderShell({
+  activeTab: 'duration',
+  title: 'Trial Duration',
+  subtitle: 'Start-to-completion distributions, Kaplan-Meier medians, and Weibull AFT time ratios by ICD-10 chapter'
+});
+CTShell.applyChartDefaults();
 </script>
+<div id="ct-shell-footer"></div>
 </body>
 </html>

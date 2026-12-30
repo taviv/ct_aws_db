@@ -1,0 +1,527 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Benchmarks · Clinical Trials Analytics</title>
+  <meta name="description" content="Benchmark live ClinicalTrials.gov Phase 3 approval rates against MIT LoA and BIO/Informa literature, US CDC WONDER disease burden, and PubMed primary endpoint outcomes." />
+  <meta property="og:type" content="website" />
+  <meta property="og:title" content="Pharma & Disease Burden Benchmarks · Dagan Tech" />
+  <meta property="og:url" content="https://trials.dagan-tech.com/dashboard_benchmarks.html" />
+  <script src="analytics.js" defer></script>
+  <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.7/dist/chart.umd.min.js"></script>
+  <link rel="stylesheet" href="theme.css" />
+  <script src="shell.js"></script>
+  <style>
+    .bench-pane { display: none; }
+    .bench-pane.active { display: block; }
+  </style>
+</head>
+<body>
+<div id="ct-shell-top"></div>
+
+<main class="ct-main">
+  <div class="section-head">
+    <div>
+      <div class="section-kicker">External Dataset Comparisons</div>
+      <h2 class="section-title">Pharma Pipeline &amp; Public-Health Benchmarks</h2>
+      <p class="section-lead">Compare live database metrics against published Phase 3 approval-rate studies, CDC WONDER / NAMCS US disease burden, and PubMed primary-endpoint reporting.</p>
+    </div>
+    <div class="seg-bar" id="bench-seg" role="tablist">
+      <button class="seg-btn active" data-pane="approvals">Phase 3 vs. Pharma Literature</button>
+      <button class="seg-btn" data-pane="burden">US Trials vs. Disease Burden</button>
+      <button class="seg-btn" data-pane="endpoints">Endpoints &amp; Cross-Registry</button>
+    </div>
+  </div>
+
+  <!-- ══ PANE 1: PHARMA LITERATURE BENCHMARKS ══════════════════════════════ -->
+  <section class="bench-pane active" id="pane-approvals">
+    <div class="callout">
+      <strong>How to read this comparison:</strong> Published pharma benchmarks (<strong>Wong, Siah &amp; Lo 2019, <em>Biostatistics</em></strong>; <strong>BIO/Informa/QLS 2021</strong>) measure <em>drug-program</em> Phase 3 → Approval transition rates (typically 55–65% overall). Our live database measures <em>individual Phase 3 trial</em> attribution (a single approved drug often has multiple Phase 3 trials, and only trials explicitly cited in FDA/EMA/HC records count as <strong>Verified</strong>). Use <em>Industry</em> + <em>Verified + Possible</em> for the closest apples-to-apples view.
+    </div>
+
+    <div class="filter-bar">
+      <div class="filter-group">
+        <label for="b-sponsor">Sponsor Class (Live DB)</label>
+        <select id="b-sponsor">
+          <option value="INDUSTRY" selected>Industry (closest to literature)</option>
+          <option value="">All sponsors</option>
+          <option value="OTHER">Academic / Other</option>
+        </select>
+      </div>
+      <div class="filter-group">
+        <label for="b-mode">Live DB Rate Metric</label>
+        <select id="b-mode">
+          <option value="ver_pos" selected>Verified + Possible (trial-specific)</option>
+          <option value="verified">Verified only (strict label citation)</option>
+        </select>
+      </div>
+      <div class="filter-group">
+        <label for="b-auth">Live DB Authority</label>
+        <select id="b-auth">
+          <option value="any" selected>Any (FDA / EMA / Health Canada)</option>
+          <option value="fda">FDA (US)</option>
+          <option value="ema">EMA (EU)</option>
+          <option value="hc">Health Canada</option>
+        </select>
+      </div>
+      <span class="status-msg" id="b-status">Loading live rates…</span>
+    </div>
+
+    <div class="panel">
+      <div class="panel-head">
+        <div>
+          <h2>Phase 3 → Approval Rate by Therapeutic Chapter: Live DB vs. Published Literature</h2>
+          <div class="panel-sub">Comparing live trial-level rates against Wong–Siah–Lo (MIT Project ALPHA, 2000–2015) and BIO/Informa/QLS (2011–2020)</div>
+        </div>
+        <div class="panel-actions">
+          <button class="btn btn-ghost" onclick="CTShell.exportChartPng('ch-bench-lit','phase3-approval-benchmarks')">PNG</button>
+          <button class="btn btn-secondary" onclick="exportLitCsv()">Export CSV</button>
+        </div>
+      </div>
+      <div class="chart-wrap-tall"><canvas id="ch-bench-lit"></canvas></div>
+    </div>
+
+    <div class="panel">
+      <div class="panel-head">
+        <div>
+          <h2>Chapter-Level Benchmark Table</h2>
+          <div class="panel-sub">Mapped ICD-10-CM chapters with ≥ 25 Phase 3 trials in the selected cohort</div>
+        </div>
+      </div>
+      <div class="table-scroll">
+        <table class="ct-table">
+          <thead>
+            <tr>
+              <th>ICD-10 Chapter</th>
+              <th style="text-align:right">Live Ph3 Trials</th>
+              <th style="text-align:right">Live Rate (%)</th>
+              <th style="text-align:right">Wong–Siah–Lo (MIT)</th>
+              <th style="text-align:right">BIO / Informa (2021)</th>
+              <th>Benchmark Notes</th>
+            </tr>
+          </thead>
+          <tbody id="tb-lit"><tr><td colspan="6" class="empty-state">Loading…</td></tr></tbody>
+        </table>
+      </div>
+    </div>
+  </section>
+
+  <!-- ══ PANE 2: US TRIALS VS DISEASE BURDEN ═══════════════════════════════ -->
+  <section class="bench-pane" id="pane-burden">
+    <div class="callout" id="burden-intro">Loading US disease burden metadata…</div>
+
+    <div class="filter-bar">
+      <div class="filter-group">
+        <label for="f-measure">US Burden Measure</label>
+        <select id="f-measure" onchange="renderBurdenCharts()"></select>
+      </div>
+      <span class="status-msg" id="burden-asof">Loading…</span>
+    </div>
+
+    <div class="grid-2" id="burden-charts">
+      <div class="panel">
+        <div class="panel-head">
+          <div>
+            <h2>US Phase 3 Trials vs. Burden by ICD-10 Chapter</h2>
+            <div class="panel-sub">Log-log scale; dashed line = power-law fit. Above line = higher trial share than burden predicts.</div>
+          </div>
+          <button class="btn btn-ghost" onclick="CTShell.exportChartPng('chart-scatter','trials-vs-burden-scatter')">PNG</button>
+        </div>
+        <div class="chart-wrap-tall"><canvas id="chart-scatter"></canvas></div>
+      </div>
+      <div class="panel">
+        <div class="panel-head">
+          <div>
+            <h2>Trials Relative to Predicted Burden</h2>
+            <div class="panel-sub">Actual ÷ predicted trials (1.0× = on the trend line)</div>
+          </div>
+          <button class="btn btn-ghost" onclick="CTShell.exportChartPng('chart-ratio','trials-vs-burden-ratio')">PNG</button>
+        </div>
+        <div class="chart-wrap-tall"><canvas id="chart-ratio"></canvas></div>
+      </div>
+    </div>
+
+    <div class="panel">
+      <div class="panel-head">
+        <div>
+          <h2>Top Disease Categories (US Phase 3 vs. Burden)</h2>
+          <div class="panel-sub">Symptom (R), external-cause, Z, and neoplasm catch-all (C76–C80) categories excluded</div>
+        </div>
+        <button class="btn btn-secondary" onclick="exportBurdenCsv()">Export CSV</button>
+      </div>
+      <div class="table-scroll">
+        <table class="ct-table">
+          <thead>
+            <tr>
+              <th>ICD-10 Category</th>
+              <th>Chapter</th>
+              <th style="text-align:right">US Ph3 Trials</th>
+              <th style="text-align:right">Deaths / yr</th>
+              <th style="text-align:right">Office Visits / yr</th>
+              <th style="text-align:right">ED Visits / yr</th>
+              <th style="text-align:right">Trials / 100k Deaths</th>
+              <th style="text-align:right">Trials / 1M Office</th>
+            </tr>
+          </thead>
+          <tbody id="tbody-burden"><tr><td colspan="8" class="empty-state">Loading…</td></tr></tbody>
+        </table>
+      </div>
+    </div>
+  </section>
+
+  <!-- ══ PANE 3: ENDPOINTS & CROSS-REGISTRY ════════════════════════════════ -->
+  <section class="bench-pane" id="pane-endpoints">
+    <div class="kpi-grid">
+      <div class="kpi-card accent-teal">
+        <div class="kpi-label">PubMed Papers Linked</div>
+        <div class="kpi-value" id="ep-total">—</div>
+        <div class="kpi-sub">Primary Phase 3 results papers</div>
+      </div>
+      <div class="kpi-card accent-navy">
+        <div class="kpi-label">Met Primary Endpoint</div>
+        <div class="kpi-value" id="ep-met">—</div>
+        <div class="kpi-sub" id="ep-met-sub">Share of resolved papers</div>
+      </div>
+      <div class="kpi-card accent-crimson">
+        <div class="kpi-label">Did Not Meet Endpoint</div>
+        <div class="kpi-value" id="ep-miss">—</div>
+        <div class="kpi-sub">Excluded from positive approval attribution</div>
+      </div>
+      <div class="kpi-card accent-amber">
+        <div class="kpi-label">Cross-Registry Links</div>
+        <div class="kpi-value" id="ep-reg">—</div>
+        <div class="kpi-sub" id="ep-reg-sub">EU CTIS/EudraCT &amp; Health Canada</div>
+      </div>
+    </div>
+
+    <div class="grid-2">
+      <div class="panel">
+        <div class="panel-head">
+          <div>
+            <h2>Published Phase 3 Primary Endpoint Outcomes</h2>
+            <div class="panel-sub">PubMed primary results papers extracted by the regulatory verifier</div>
+          </div>
+          <button class="btn btn-ghost" onclick="CTShell.exportChartPng('ch-ep','pubmed-primary-endpoints')">PNG</button>
+        </div>
+        <div class="chart-wrap"><canvas id="ch-ep"></canvas></div>
+      </div>
+      <div class="panel">
+        <div class="panel-head">
+          <div>
+            <h2>Cross-Registry &amp; Drug Product Coverage</h2>
+            <div class="panel-sub">Phase 3 studies matched across international registries and product catalogs</div>
+          </div>
+          <button class="btn btn-ghost" onclick="CTShell.exportChartPng('ch-xreg','cross-registry-coverage')">PNG</button>
+        </div>
+        <div class="chart-wrap"><canvas id="ch-xreg"></canvas></div>
+      </div>
+    </div>
+  </section>
+</main>
+
+<div id="ct-shell-footer"></div>
+
+<script>
+CTShell.renderShell({
+  activeTab: 'benchmarks',
+  title: 'Benchmarks',
+  subtitle: 'Comparing live ClinicalTrials.gov metrics against published pharma literature, CDC WONDER disease burden, and PubMed outcomes'
+});
+CTShell.applyChartDefaults();
+
+// Published reference benchmarks mapped to ICD-10-CM chapter numbers
+const LIT_BENCHMARKS = {
+  2:  { label: 'Neoplasms (Oncology)',      wong: 35.5, bio: 47.7, note: 'Highest trial volume; multi-arm & combination trials lower trial-level ratio' },
+  1:  { label: 'Infectious & Parasitic',    wong: 75.3, bio: 72.8, note: 'Vaccines & antivirals show highest historical Phase 3 POS' },
+  9:  { label: 'Circulatory (Cardio)',      wong: 65.5, bio: 55.2, note: 'Large cardiovascular outcome trials (CVOTs)' },
+  4:  { label: 'Endocrine & Metabolic',     wong: 61.6, bio: 62.1, note: 'Diabetes, obesity/GLP-1, rare metabolic' },
+  6:  { label: 'Nervous System (Neuro)',    wong: 55.6, bio: 53.2, note: 'High attrition in Alzheimer’s / neurodegeneration' },
+  10: { label: 'Respiratory System',        wong: 63.0, bio: 58.0, note: 'Asthma, COPD, cystic fibrosis' },
+  13: { label: 'Musculoskeletal / Autoimm', wong: 63.7, bio: 60.4, note: 'Rheumatology & immunology biologics' },
+  5:  { label: 'Mental & Behavioral',       wong: 55.7, bio: 48.9, note: 'Psychiatry & CNS' },
+  11: { label: 'Digestive System (GI)',     wong: 61.0, bio: 57.5, note: 'IBD, hepatology, GI' },
+  7:  { label: 'Eye & Adnexa (Ophth.)',     wong: 68.0, bio: 64.2, note: 'Ophthalmology & retinal biologics' },
+};
+
+const charts = {};
+function mkChart(id, cfg) {
+  if (charts[id]) charts[id].destroy();
+  charts[id] = new Chart(document.getElementById(id), cfg);
+}
+
+// ── Pane switching ──
+function activatePane(name) {
+  document.querySelectorAll('#bench-seg .seg-btn').forEach((b) => b.classList.toggle('active', b.dataset.pane === name));
+  document.querySelectorAll('.bench-pane').forEach((p) => p.classList.toggle('active', p.id === 'pane-' + name));
+  if (name === 'burden' && !BURDEN_LOADED) loadBurden();
+  if (name === 'endpoints' && !EP_LOADED) loadEndpoints();
+}
+document.querySelectorAll('#bench-seg .seg-btn').forEach((b) => {
+  b.addEventListener('click', () => {
+    window.location.hash = b.dataset.pane;
+    activatePane(b.dataset.pane);
+  });
+});
+
+// ── PANE 1: Literature Benchmarks ──
+let LIT_TABLE_ROWS = [];
+async function loadLitBenchmarks() {
+  const sponsor = document.getElementById('b-sponsor').value;
+  const mode = document.getElementById('b-mode').value;
+  const auth = document.getElementById('b-auth').value;
+  document.getElementById('b-status').textContent = 'Querying live DB…';
+  try {
+    const qs = new URLSearchParams({ name: 'regulatory_by_chapter' });
+    if (sponsor) qs.set('sponsor_class', sponsor);
+    const res = await fetch('/api/query?' + qs.toString());
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const d = await res.json();
+    const cols = d.columns || [];
+    const idx = (c) => cols.indexOf(c);
+    const rows = d.rows || [];
+
+    const mapped = [];
+    for (const r of rows) {
+      const chNum = Number(r[idx('chapter_num')]);
+      const ref = LIT_BENCHMARKS[chNum];
+      if (!ref) continue;
+      const total = Number(r[idx('total_trials')] || 0);
+      if (total < 10) continue;
+      const colMap = {
+        any: mode === 'ver_pos' ? 'ver_pos_any' : 'verified_any',
+        fda: mode === 'ver_pos' ? 'ver_pos_fda' : 'verified_fda',
+        ema: mode === 'ver_pos' ? 'ver_pos_ema' : 'verified_ema',
+        hc:  mode === 'ver_pos' ? 'ver_pos_hc'  : 'verified_hc',
+      };
+      const numCol = idx(colMap[auth]);
+      const count = numCol >= 0 ? Number(r[numCol] || 0) : 0;
+      const livePct = total ? (count / total) * 100 : 0;
+      mapped.push({ chapter: chNum, label: ref.label, total, count, livePct, wong: ref.wong, bio: ref.bio, note: ref.note });
+    }
+    mapped.sort((a, b) => b.total - a.total);
+    LIT_TABLE_ROWS = mapped;
+
+    mkChart('ch-bench-lit', {
+      type: 'bar',
+      data: {
+        labels: mapped.map((m) => m.label),
+        datasets: [
+          { label: `Live DB (${auth.toUpperCase()}, ${mode === 'ver_pos' ? 'Ver+Pos' : 'Verified'})`, data: mapped.map((m) => +m.livePct.toFixed(1)), backgroundColor: '#0f766e', borderRadius: 3 },
+          { label: 'Wong–Siah–Lo (MIT LoA, 2019)', data: mapped.map((m) => m.wong), backgroundColor: '#1e3a8a', borderRadius: 3 },
+          { label: 'BIO / Informa / QLS (2021)', data: mapped.map((m) => m.bio), backgroundColor: '#d97706', borderRadius: 3 },
+        ]
+      },
+      options: {
+        indexAxis: 'y',
+        maintainAspectRatio: false,
+        scales: {
+          x: { max: 100, ticks: { callback: (v) => v + '%' }, grid: { color: '#ece8e1' } },
+          y: { grid: { display: false }, ticks: { color: '#14181f', font: { size: 11 } } }
+        },
+        plugins: {
+          legend: { position: 'bottom' },
+          tooltip: { callbacks: { label: (ctx) => ` ${ctx.dataset.label}: ${ctx.raw}%` } }
+        }
+      }
+    });
+
+    document.getElementById('tb-lit').innerHTML = mapped.map((m) => `
+      <tr>
+        <td><strong>Ch. ${m.chapter}</strong> · ${CTShell.esc(m.label)}</td>
+        <td class="num" style="text-align:right">${CTShell.fmtNum(m.total)}</td>
+        <td class="num" style="text-align:right;color:var(--teal-dark);font-weight:600">${m.livePct.toFixed(1)}% <span style="color:var(--ink-muted);font-weight:400">(${CTShell.fmtNum(m.count)})</span></td>
+        <td class="num" style="text-align:right">${m.wong.toFixed(1)}%</td>
+        <td class="num" style="text-align:right">${m.bio.toFixed(1)}%</td>
+        <td style="font-size:0.8rem;color:var(--ink-secondary)">${CTShell.esc(m.note)}</td>
+      </tr>
+    `).join('');
+    document.getElementById('b-status').textContent = `${mapped.length} benchmarked chapters`;
+  } catch (e) {
+    document.getElementById('b-status').textContent = 'Error: ' + e.message;
+  }
+}
+
+window.exportLitCsv = function () {
+  CTShell.exportCsv('phase3_benchmarks_vs_literature.csv',
+    ['icd10_chapter', 'label', 'live_ph3_trials', 'live_linked_count', 'live_rate_pct', 'wong_siah_lo_pct', 'bio_informa_pct'],
+    LIT_TABLE_ROWS.map((m) => [m.chapter, m.label, m.total, m.count, m.livePct.toFixed(2), m.wong, m.bio]));
+};
+
+['b-sponsor', 'b-mode', 'b-auth'].forEach((id) => document.getElementById(id).addEventListener('change', loadLitBenchmarks));
+
+// ── PANE 2: US Disease Burden ──
+let BURDEN_DATA = null;
+let BURDEN_LOADED = false;
+const MEASURES = {
+  deaths:        { label: 'Deaths per year (CDC WONDER)' },
+  office_visits: { label: 'Office visits per year (NAMCS)' },
+  ed_visits:     { label: 'ED visits per year (NHAMCS)' },
+  dalys:         { label: 'DALYs per year (GBD)' },
+  prevalence:    { label: 'Prevalent cases (GBD)' },
+};
+
+function logFit(points) {
+  const xs = points.map((p) => Math.log10(p.x)), ys = points.map((p) => Math.log10(p.y));
+  const n = xs.length, mx = xs.reduce((a, b) => a + b, 0) / n, my = ys.reduce((a, b) => a + b, 0) / n;
+  let sxy = 0, sxx = 0;
+  xs.forEach((x, i) => { sxy += (x - mx) * (ys[i] - my); sxx += (x - mx) ** 2; });
+  const b = sxx ? sxy / sxx : 0, a = my - b * mx;
+  return (x) => 10 ** (a + b * Math.log10(x));
+}
+
+const pointLabelsPlugin = {
+  id: 'pointLabels',
+  afterDatasetsDraw(chart) {
+    const ctx = chart.ctx, meta = chart.getDatasetMeta(0);
+    ctx.save();
+    ctx.font = "11px 'IBM Plex Sans', sans-serif";
+    ctx.fillStyle = '#14181f';
+    meta.data.forEach((el, i) => ctx.fillText(chart.data.datasets[0].data[i].label, el.x + 7, el.y + 4));
+    ctx.restore();
+  }
+};
+
+window.renderBurdenCharts = function () {
+  if (!BURDEN_DATA) return;
+  const m = document.getElementById('f-measure').value, M = MEASURES[m];
+  const pts = BURDEN_DATA.chapters.filter((r) => r[m] > 0 && r.trials > 0)
+    .map((r) => ({ x: r[m], y: r.trials, label: r.label }));
+  if (pts.length < 3) return;
+  const f = logFit(pts);
+  const xmin = Math.min(...pts.map((p) => p.x)), xmax = Math.max(...pts.map((p) => p.x));
+  pts.forEach((p) => { p.ratio = p.y / f(p.x); });
+
+  mkChart('chart-scatter', {
+    type: 'scatter',
+    data: {
+      datasets: [
+        { label: 'Chapters', data: pts, backgroundColor: pts.map((p) => (p.ratio >= 1 ? '#0f766e' : '#b91c1c')), pointRadius: 6 },
+        { label: 'Log-log fit', type: 'line', data: [{ x: xmin, y: f(xmin) }, { x: xmax, y: f(xmax) }], borderColor: '#64748b', borderDash: [6, 4], pointRadius: 0, borderWidth: 1.5 },
+      ]
+    },
+    options: {
+      maintainAspectRatio: false,
+      layout: { padding: { right: 110 } },
+      plugins: {
+        legend: { display: false },
+        tooltip: {
+          filter: (i) => i.datasetIndex === 0,
+          callbacks: { label: (ctx) => ` ${ctx.raw.label}: ${ctx.raw.y.toLocaleString()} trials, ${Math.round(ctx.raw.x).toLocaleString()} — ${ctx.raw.ratio.toFixed(2)}× predicted` }
+        }
+      },
+      scales: {
+        x: { type: 'logarithmic', grid: { color: '#ece8e1' }, title: { display: true, text: M.label + ' (log)' } },
+        y: { type: 'logarithmic', grid: { color: '#ece8e1' }, title: { display: true, text: 'US Phase 3 trials since ' + BURDEN_DATA.since.slice(0, 4) + ' (log)' } }
+      }
+    },
+    plugins: [pointLabelsPlugin]
+  });
+
+  const byRatio = [...pts].sort((a, b) => b.ratio - a.ratio);
+  mkChart('chart-ratio', {
+    type: 'bar',
+    data: {
+      labels: byRatio.map((p) => p.label),
+      datasets: [{ data: byRatio.map((p) => [1, p.ratio]), borderSkipped: false, borderRadius: 3, backgroundColor: byRatio.map((p) => (p.ratio >= 1 ? '#0f766e' : '#b91c1c')) }]
+    },
+    options: {
+      indexAxis: 'y',
+      maintainAspectRatio: false,
+      plugins: { legend: { display: false }, tooltip: { callbacks: { label: (ctx) => ` ${byRatio[ctx.dataIndex].ratio.toFixed(2)}× predicted` } } },
+      scales: {
+        x: { type: 'logarithmic', grid: { color: '#ece8e1' }, title: { display: true, text: 'Actual ÷ predicted trials (log)' } },
+        y: { grid: { display: false }, ticks: { color: '#14181f', autoSkip: false, font: { size: 11 } } }
+      }
+    }
+  });
+};
+
+async function loadBurden() {
+  BURDEN_LOADED = true;
+  try {
+    const res = await fetch('data/us_burden.json', { cache: 'no-cache' });
+    if (!res.ok) throw new Error('HTTP ' + res.status);
+    BURDEN_DATA = await res.json();
+    const sel = document.getElementById('f-measure');
+    sel.innerHTML = Object.entries(MEASURES).filter(([k]) => BURDEN_DATA.chapters.some((r) => r[k] > 0))
+      .map(([k, v]) => `<option value="${k}">${v.label}</option>`).join('');
+    document.getElementById('burden-asof').textContent = `${BURDEN_DATA.trials.toLocaleString()} US Ph3 trials (${BURDEN_DATA.since} → ${BURDEN_DATA.as_of})`;
+    document.getElementById('burden-intro').innerHTML =
+      `<strong>CDC WONDER &amp; NAMCS/NHAMCS Benchmark:</strong> Compares <strong>${BURDEN_DATA.trials.toLocaleString()}</strong> US-site Phase 3 / 2–3 trials against annual US mortality and ambulatory/ED visit burden per ICD-10-CM chapter. Teal points exceed predicted trial volume; crimson points lag disease burden.`;
+    renderBurdenCharts();
+    const ch = Object.fromEntries(BURDEN_DATA.chapters.map((r) => [r.chapter, r.label]));
+    document.getElementById('tbody-burden').innerHTML = BURDEN_DATA.categories.map((r) => `<tr>
+      <td><span class="mono" style="font-weight:600">${CTShell.esc(r.code)}</span> ${CTShell.esc(r.label)}</td>
+      <td>${CTShell.esc(ch[r.chapter] || r.chapter)}</td>
+      <td class="num" style="text-align:right">${CTShell.fmtNum(r.trials)}</td>
+      <td class="num" style="text-align:right">${r.deaths != null ? CTShell.fmtNum(Math.round(r.deaths)) : '—'}</td>
+      <td class="num" style="text-align:right">${r.office_visits != null ? CTShell.fmtNum(Math.round(r.office_visits)) : '—'}</td>
+      <td class="num" style="text-align:right">${r.ed_visits != null ? CTShell.fmtNum(Math.round(r.ed_visits)) : '—'}</td>
+      <td class="num" style="text-align:right">${r.deaths ? (r.trials / r.deaths * 1e5).toFixed(1) : '—'}</td>
+      <td class="num" style="text-align:right">${r.office_visits ? (r.trials / r.office_visits * 1e6).toFixed(1) : '—'}</td>
+    </tr>`).join('');
+  } catch (e) {
+    document.getElementById('burden-intro').textContent = 'Could not load data/us_burden.json: ' + e.message;
+  }
+}
+
+window.exportBurdenCsv = function () {
+  if (!BURDEN_DATA) return;
+  CTShell.exportCsv('us_trials_vs_burden.csv',
+    ['code', 'label', 'chapter', 'us_ph3_trials', 'deaths_yr', 'office_visits_yr', 'ed_visits_yr'],
+    BURDEN_DATA.categories.map((r) => [r.code, r.label, r.chapter, r.trials, r.deaths ?? '', r.office_visits ?? '', r.ed_visits ?? '']));
+};
+
+// ── PANE 3: Endpoints & Cross-Registry ──
+let EP_LOADED = false;
+async function loadEndpoints() {
+  EP_LOADED = true;
+  try {
+    const res = await fetch('/api/query?name=regulatory_summary');
+    const s = await res.json();
+    const epYes = Number(s.endpoint_yes || 0), epNo = Number(s.endpoint_no || 0), epUnc = Number(s.endpoint_unclear || 0);
+    document.getElementById('ep-total').textContent = CTShell.fmtNum(s.paper_linked);
+    document.getElementById('ep-met').textContent = CTShell.fmtNum(epYes);
+    document.getElementById('ep-met-sub').textContent = `${CTShell.fmtPct(epYes, epYes + epNo)} of resolved papers (${CTShell.fmtNum(epYes + epNo)})`;
+    document.getElementById('ep-miss').textContent = CTShell.fmtNum(epNo);
+    const euTot = Number(s.eu_verified || 0) + Number(s.eu_possible || 0);
+    const caTot = Number(s.ca_verified || 0) + Number(s.ca_possible || 0);
+    document.getElementById('ep-reg').textContent = CTShell.fmtNum(euTot + caTot);
+    document.getElementById('ep-reg-sub').textContent = `EU ${CTShell.fmtNum(euTot)} (CTIS ${CTShell.fmtNum(s.eu_ctis)}) · CA ${CTShell.fmtNum(caTot)}`;
+
+    mkChart('ch-ep', {
+      type: 'doughnut',
+      data: {
+        labels: ['Met Primary Endpoint', 'Did Not Meet', 'Unclear / Subgroup'],
+        datasets: [{ data: [epYes, epNo, epUnc], backgroundColor: ['#0f766e', '#b91c1c', '#d97706'], borderWidth: 2, borderColor: '#ffffff' }]
+      },
+      options: { maintainAspectRatio: false, cutout: '60%', plugins: { legend: { position: 'bottom' } } }
+    });
+
+    mkChart('ch-xreg', {
+      type: 'bar',
+      data: {
+        labels: ['Drug Product (US)', 'Drug Product (CA)', 'Drug Product (EU)', 'EU Registry (CTIS/Eudra)', 'Health Canada Registry', 'PubMed Primary Paper'],
+        datasets: [{ label: 'Linked Phase 3 Trials', data: [s.drug_us, s.drug_ca, s.drug_eu, euTot, caTot, s.paper_linked], backgroundColor: ['#1e3a8a', '#b91c1c', '#0284c7', '#0f766e', '#d97706', '#6d28d9'], borderRadius: 3 }]
+      },
+      options: {
+        indexAxis: 'y',
+        maintainAspectRatio: false,
+        plugins: { legend: { display: false } },
+        scales: { x: { grid: { color: '#ece8e1' } }, y: { grid: { display: false }, ticks: { color: '#14181f', font: { size: 11 } } } }
+      }
+    });
+  } catch (e) {
+    console.error(e);
+  }
+}
+
+document.addEventListener('DOMContentLoaded', () => {
+  loadLitBenchmarks();
+  const h = (window.location.hash || '').replace(/^#/, '');
+  if (h === 'burden' || h === 'endpoints') activatePane(h);
+});
+</script>
+</body>
+</html>

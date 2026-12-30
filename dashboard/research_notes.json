@@ -1,0 +1,56 @@
+{
+  "description": "Dated research notes and Medium-style external articles published from the Clinical Trials Analytics database. Add new items at the top (sorted newest-first automatically).",
+  "entries": [
+    {
+      "id": "phase3-regulatory-linkage-2026-12",
+      "date": "2026-12-29",
+      "type": "note",
+      "title": "Linking 22,448 Phase 3 Trials to FDA, EMA, and Health Canada Approvals",
+      "summary": "Why trial-specific approval attribution must stay strictly separate from product-level drug approvals—and what happens when we compare verified approval rates by ICD-10 chapter and sponsor class.",
+      "body": [
+        "Most public clinical trial trackers conflate whether a drug was ever approved with whether a specific Phase 3 trial supported that approval. In our regulatory linkage pipeline, we separate product-level matching (13,287 Phase 3 trials matched to an approved product across FDA, EMA, or Health Canada) from trial-specific approval attribution (868 Verified via explicit label/regulatory citations and 1,410 Possible).",
+        "Using a deterministic-first linker paired with a bounded Bedrock tool-use verifier, every Verified link requires a verbatim quote from retrieved FDA labeling, Health Canada NOC, or EU registry records. Negative trials and approvals predating study completion are automatically excluded.",
+        "Explore the live breakdown by authority, ICD-10 chapter, completion year, and sponsor class in the Regulatory Approvals and Benchmarks tabs."
+      ],
+      "tags": ["Regulatory", "Benchmarks", "Phase 3"],
+      "publication": "Dagan Tech Research",
+      "read_time": "3 min read",
+      "dashboard_link": "dashboard_regulatory.html",
+      "dashboard_label": "Open Regulatory Approvals →"
+    },
+    {
+      "id": "trials-vs-us-disease-burden-2026-10",
+      "date": "2026-10-29",
+      "type": "note",
+      "title": "Where Phase 3 Trials Concentrate vs. US Mortality Burden (CDC WONDER)",
+      "summary": "Mapping ClinicalTrials.gov studies onto ICD-10-CM chapters lets us compare US Phase 3 trial volume directly against national mortality and clinical visit burden.",
+      "body": [
+        "ClinicalTrials.gov publishes free-text condition names and MeSH terms, but no ICD-10-CM codes—making direct comparisons against public-health registries like CDC WONDER difficult. After standardizing study conditions to ICD-10-CM chapters, stark allocation asymmetries emerge.",
+        "Neoplasms account for a disproportionately high share of Phase 3 clinical trial activity relative to mortality share, while several high-burden cardiovascular, respiratory, and external-cause chapters remain comparatively under-represented in late-stage interventional pipelines.",
+        "See the full chapter-by-chapter scatter and ratio breakdown in the Benchmarks tab."
+      ],
+      "tags": ["Disease Burden", "ICD-10-CM", "Benchmarks"],
+      "publication": "Dagan Tech Research",
+      "read_time": "2 min read",
+      "dashboard_link": "dashboard_benchmarks.html#burden",
+      "dashboard_label": "Open Disease Burden Benchmark →"
+    },
+    {
+      "id": "hybrid-icd10-coding-methodology-2026-10",
+      "date": "2026-10-28",
+      "type": "article",
+      "title": "Deterministic-First + Protocol-Aware LLM Coding for 92k Clinical Trials",
+      "summary": "How we combine CMS ICD-10-CM tables, curated MeSH overrides, and evidence-quoted LLM coding to standardize clinical trial conditions without sacrificing auditability.",
+      "body": [
+        "Open MeSH-to-ICD-10-CM crosswalks miss common cancers and frequently assign overly broad mappings. We pair curated deterministic rules with a protocol-aware LLM tier that reads study titles, summaries, and eligibility criteria—requiring every LLM-assigned category to carry a verbatim quote verified against the source protocol.",
+        "Full evaluation scorecards across 300 sampled studies and per-confidence agreement charts are published in Data & Methods."
+      ],
+      "tags": ["Methodology", "ICD-10-CM", "LLM"],
+      "publication": "Medium / Technical Note",
+      "read_time": "4 min read",
+      "external_url": "",
+      "dashboard_link": "dashboard_methods.html#llm",
+      "dashboard_label": "Inspect Coding Methodology →"
+    }
+  ]
+}

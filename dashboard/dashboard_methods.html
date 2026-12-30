@@ -1,0 +1,342 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Data &amp; Methods · Clinical Trials Analytics</title>
+  <meta name="description" content="Query API reference, DuckDB/Athena SQL examples, citation guide, LLM ICD-10-CM coding coverage, and 300-study evaluation scorecard." />
+  <script src="analytics.js" defer></script>
+  <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.7/dist/chart.umd.min.js"></script>
+  <link rel="stylesheet" href="theme.css" />
+  <script src="shell.js"></script>
+  <style>
+    .method-pane { display: none; }
+    .method-pane.active { display: block; }
+    .split-bar {
+      display: flex; height: 22px; border-radius: 6px; overflow: hidden;
+      background: var(--paper-subtle); border: 1px solid var(--border); margin-bottom: 10px;
+    }
+    .split-legend {
+      display: flex; flex-wrap: wrap; gap: 14px; font-size: 0.8rem; color: var(--ink-secondary);
+    }
+    .split-legend i {
+      display: inline-block; width: 10px; height: 10px; border-radius: 2px; margin-right: 5px; vertical-align: middle;
+    }
+  </style>
+</head>
+<body>
+<div id="ct-shell-top"></div>
+
+<main class="ct-main">
+  <div class="section-head">
+    <div>
+      <div class="section-kicker">Open Data &amp; Auditability</div>
+      <h2 class="section-title">Data Access, Schema &amp; Coding Validation</h2>
+      <p class="section-lead">Query the live Parquet snapshot via HTTP API, DuckDB, or Athena—and audit every deterministic rule, LLM quote, and regulatory verification guardrail.</p>
+    </div>
+    <div class="seg-bar" id="m-seg" role="tablist">
+      <button class="seg-btn active" data-pane="cite">Use the Data &amp; Cite</button>
+      <button class="seg-btn" data-pane="llm">LLM Condition Coding</button>
+      <button class="seg-btn" data-pane="eval">300-Study Coding Eval</button>
+    </div>
+  </div>
+
+  <!-- ══ PANE 1: USE THE DATA & CITE ═══════════════════════════════════════ -->
+  <section class="method-pane active" id="pane-cite">
+    <div class="grid-2">
+      <div class="panel">
+        <div class="panel-head">
+          <div><h2>Public Read-Only Query API</h2><div class="panel-sub">JSON endpoints backed by DuckDB over the immutable S3 Parquet snapshot (15-min CDN cache)</div></div>
+        </div>
+        <pre class="code-block"># Phase 3 regulatory summary
+curl "https://trials.dagan-tech.com/api/query?name=regulatory_summary"
+
+# Approval rates by ICD-10 chapter (Industry sponsors)
+curl "https://trials.dagan-tech.com/api/query?name=regulatory_by_chapter&amp;sponsor_class=INDUSTRY"
+
+# Search Phase 3 trials by drug or keyword
+curl "https://trials.dagan-tech.com/api/query?name=regulatory_trials&amp;search=semaglutide&amp;limit=25"
+
+# Reverse catalog: FDA/EMA/Health Canada approvals -&gt; trials
+curl "https://trials.dagan-tech.com/api/query?name=approvals_summary"</pre>
+      </div>
+      <div class="panel">
+        <div class="panel-head">
+          <div><h2>DuckDB / Athena SQL Example</h2><div class="panel-sub">All curated tables share <code class="inline">nct_id</code> as primary join key</div></div>
+        </div>
+        <pre class="code-block">SELECT s.nct_id, s.brief_title, s.generic_names,
+       a.status AS approval_status, a.us_record_id,
+       a.paper_pmid, a.met_primary_endpoint
+FROM studies s
+LEFT JOIN study_approval_links a USING (nct_id)
+WHERE s.generic_names ILIKE '%semaglutide%'
+ORDER BY s.completion_date DESC;</pre>
+      </div>
+    </div>
+
+    <div class="panel">
+      <div class="panel-head">
+        <div><h2>Curated Tables &amp; Regulatory Verification Guardrails</h2><div class="panel-sub">Product-level drug approvals and trial-specific approval attribution are kept strictly separate</div></div>
+      </div>
+      <div class="table-scroll">
+        <table class="ct-table">
+          <thead>
+            <tr><th>Table</th><th>Granularity</th><th>Contents</th></tr>
+          </thead>
+          <tbody>
+            <tr><td class="mono">studies</td><td>1 row / NCT</td><td>Status, dates, phase group, enrollment, lead sponsor, FDA flags, duration (<code class="inline">start_end</code>), resolved <code class="inline">generic_names</code></td></tr>
+            <tr><td class="mono">study_condition_codes</td><td>N rows / NCT</td><td>Standardized ICD-10-CM codes with <code class="inline">via</code> (<code class="inline">mesh</code>, <code class="inline">text</code>, <code class="inline">intervention</code>, <code class="inline">llm</code>, <code class="inline">mesh_ancestor</code>), match type, and verbatim protocol quote</td></tr>
+            <tr><td class="mono">study_registry_links</td><td>N rows / NCT</td><td>EU (CTIS / EudraCT) and Health Canada trial registry cross-links with 3-tier status (<code class="inline">Verified</code> / <code class="inline">Possible</code> / <code class="inline">Unverified</code>)</td></tr>
+            <tr><td class="mono">study_approval_links</td><td>1 row / NCT</td><td>Trial-specific FDA/EMA/HC approval attribution (requires explicit citation; negative trials excluded) + primary PubMed paper &amp; endpoint outcome</td></tr>
+            <tr><td class="mono">study_drug_products</td><td>N rows / NCT</td><td>Resolved molecule identity, modality, target, and regional product approval across FDA Drugs@FDA, EMA EPAR, and Health Canada NOC</td></tr>
+            <tr><td class="mono">regulatory_approvals</td><td>1 row / approval</td><td>Full FDA NDA/BLA, EMA EPAR, and Health Canada NDS original approval catalog linked back to supporting Phase 3 trials</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+
+    <div class="panel">
+      <div class="panel-head">
+        <div><h2>How to Cite This Database</h2><div class="panel-sub">Use in papers, blog posts, or benchmark reports</div></div>
+        <button class="btn btn-secondary" onclick="copyCite(this)">Copy Citation</button>
+      </div>
+      <pre class="code-block" id="cite-text">Aviv, T. (2026). Clinical Trials Analytics: Open ICD-10-CM Standardized ClinicalTrials.gov Database Linked to FDA, EMA, Health Canada Approvals &amp; PubMed Results. Dagan Tech. https://trials.dagan-tech.com/</pre>
+    </div>
+  </section>
+
+  <!-- ══ PANE 2: LLM CONDITION CODING ══════════════════════════════════════ -->
+  <section class="method-pane" id="pane-llm">
+    <div class="filter-bar">
+      <div class="filter-group">
+        <label for="llm-phase">Phase Group</label>
+        <select id="llm-phase" onchange="renderLlm()"></select>
+      </div>
+      <span class="status-msg" id="llm-meta">Loading…</span>
+    </div>
+
+    <div class="kpi-grid">
+      <div class="kpi-card accent-teal"><div class="kpi-label">Exact Before LLM</div><div class="kpi-value" id="l-before">—</div><div class="kpi-sub" id="l-before-sub">Deterministic MeSH / text</div></div>
+      <div class="kpi-card accent-navy"><div class="kpi-label">Exact After LLM</div><div class="kpi-value" id="l-after">—</div><div class="kpi-sub" id="l-after-sub">Verified protocol quote</div></div>
+      <div class="kpi-card accent-amber"><div class="kpi-label">Net Exact Gain</div><div class="kpi-value" id="l-gain">—</div><div class="kpi-sub" id="l-gain-sub">Studies newly coded</div></div>
+      <div class="kpi-card accent-purple"><div class="kpi-label">Broad → Exact / None → Exact</div><div class="kpi-value" id="l-split">—</div><div class="kpi-sub">Refined vs. previously uncoded</div></div>
+    </div>
+
+    <div class="panel">
+      <div class="panel-head"><div><h2>Coverage Breakdown in Phase</h2><div class="panel-sub">Share of studies with exact ICD-10-CM codes before and after protocol-aware LLM coding</div></div></div>
+      <div class="split-bar" id="l-bar"></div>
+      <div class="split-legend" id="l-legend"></div>
+    </div>
+
+    <div class="panel">
+      <div class="panel-head">
+        <div><h2>Top 15 ICD-10-CM Categories Added by the LLM</h2></div>
+        <button class="btn btn-ghost" onclick="CTShell.exportChartPng('ch-llm-cat','llm-top-categories')">PNG</button>
+      </div>
+      <div class="chart-wrap-tall"><canvas id="ch-llm-cat"></canvas></div>
+    </div>
+
+    <div class="panel">
+      <div class="panel-head"><div><h2>Examples: Studies Coded Exactly by the LLM</h2><div class="panel-sub">Every published LLM code requires a verbatim quote verified in protocol text</div></div></div>
+      <div class="table-scroll">
+        <table class="ct-table">
+          <thead><tr><th>NCT ID</th><th>Conditions</th><th>Earlier Codes</th><th>LLM Codes</th><th>Verified Protocol Quote</th></tr></thead>
+          <tbody id="tb-llm-ex"><tr><td colspan="5" class="empty-state">Loading…</td></tr></tbody>
+        </table>
+      </div>
+    </div>
+  </section>
+
+  <!-- ══ PANE 3: 300-STUDY CODING EVAL ═════════════════════════════════════ -->
+  <section class="method-pane" id="pane-eval">
+    <div class="kpi-grid">
+      <div class="kpi-card accent-teal"><div class="kpi-label">Sampled Studies</div><div class="kpi-value" id="ev-n">—</div><div class="kpi-sub" id="ev-n-sub">Random Phase 3 sample</div></div>
+      <div class="kpi-card accent-navy"><div class="kpi-label">Classic Exact</div><div class="kpi-value" id="ev-classic">—</div><div class="kpi-sub" id="ev-classic-sub">Deterministic MeSH/text</div></div>
+      <div class="kpi-card accent-purple"><div class="kpi-label">LLM Verified</div><div class="kpi-value" id="ev-llm">—</div><div class="kpi-sub" id="ev-llm-sub">Quote found in protocol</div></div>
+      <div class="kpi-card accent-amber"><div class="kpi-label">Agreement (Both Coded)</div><div class="kpi-value" id="ev-agree">—</div><div class="kpi-sub" id="ev-agree-sub">Shared category</div></div>
+    </div>
+
+    <div class="panel">
+      <div class="panel-head"><div><h2>Verdict per Study (300-Study Cross-Evaluation)</h2></div></div>
+      <div class="split-bar" id="ev-bar"></div>
+      <div class="split-legend" id="ev-legend"></div>
+    </div>
+
+    <div class="grid-2">
+      <div class="panel">
+        <div class="panel-head">
+          <div><h2>LLM Agreement with Classic Codes by Confidence</h2></div>
+          <button class="btn btn-ghost" onclick="CTShell.exportChartPng('ch-ev-conf','coding-eval-confidence')">PNG</button>
+        </div>
+        <div class="chart-wrap"><canvas id="ch-ev-conf"></canvas></div>
+      </div>
+      <div class="panel">
+        <div class="panel-head"><div><h2>Evaluation Notes &amp; Adjudication</h2></div></div>
+        <div id="ev-notes" style="font-size:0.86rem;color:var(--ink-secondary);line-height:1.65">Loading…</div>
+      </div>
+    </div>
+  </section>
+</main>
+
+<div id="ct-shell-footer"></div>
+
+<script>
+CTShell.renderShell({
+  activeTab: 'methods',
+  title: 'Data & Methods',
+  subtitle: 'Public Query API, DuckDB/Athena schema, citation guide, and ICD-10-CM coding validation'
+});
+CTShell.applyChartDefaults();
+
+const charts = {};
+let OV = null;
+let EV = null;
+
+function activatePane(name) {
+  document.querySelectorAll('#m-seg .seg-btn').forEach((b) => b.classList.toggle('active', b.dataset.pane === name));
+  document.querySelectorAll('.method-pane').forEach((p) => p.classList.toggle('active', p.id === 'pane-' + name));
+  if (name === 'llm' && !OV) loadLlm();
+  if (name === 'eval' && !EV) loadEval();
+}
+
+document.querySelectorAll('#m-seg .seg-btn').forEach((b) => {
+  b.addEventListener('click', () => {
+    window.location.hash = b.dataset.pane;
+    activatePane(b.dataset.pane);
+  });
+});
+
+window.copyCite = function (btn) {
+  const txt = document.getElementById('cite-text').textContent;
+  navigator.clipboard?.writeText(txt).then(() => {
+    const prev = btn.textContent;
+    btn.textContent = 'Copied!';
+    setTimeout(() => { btn.textContent = prev; }, 1400);
+  });
+};
+
+async function loadLlm() {
+  try {
+    const res = await fetch('data/overview.json', { cache: 'no-cache' });
+    OV = await res.json();
+    const sel = document.getElementById('llm-phase');
+    sel.innerHTML = '<option value="ALL">All phases</option>';
+    (OV.phases || []).forEach((p) => {
+      const o = document.createElement('option');
+      o.value = p.value; o.textContent = `${p.label} (${Number(p.studies).toLocaleString()})`;
+      sel.appendChild(o);
+    });
+    sel.value = OV.by_phase.PHASE3 ? 'PHASE3' : 'ALL';
+    document.getElementById('llm-meta').textContent = `Snapshot ${OV.run_id || ''}`;
+    renderLlm();
+  } catch (e) {
+    document.getElementById('llm-meta').textContent = 'Error: ' + e.message;
+  }
+}
+
+window.renderLlm = function () {
+  if (!OV) return;
+  const phase = document.getElementById('llm-phase').value || 'ALL';
+  const block = OV.by_phase[phase] || OV.by_phase.ALL;
+  const d = block.llm_coverage || {};
+  const total = d.total_studies || 0, before = d.exact_before || 0, after = d.exact_after || 0;
+  document.getElementById('l-before').textContent = CTShell.fmtPct(before, total);
+  document.getElementById('l-before-sub').textContent = `${CTShell.fmtNum(before)} of ${CTShell.fmtNum(total)}`;
+  document.getElementById('l-after').textContent = CTShell.fmtPct(after, total);
+  document.getElementById('l-after-sub').textContent = `${CTShell.fmtNum(after)} of ${CTShell.fmtNum(total)}`;
+  document.getElementById('l-gain').textContent = `+${CTShell.fmtNum(after - before)}`;
+  document.getElementById('l-gain-sub').textContent = `+${total ? ((100 * (after - before)) / total).toFixed(1) : '0.0'} pp`;
+  document.getElementById('l-split').textContent = `${CTShell.fmtNum(d.broad_to_exact)} / ${CTShell.fmtNum(d.uncoded_to_exact)}`;
+
+  const parts = [
+    ['Exact before LLM', before, '#0f766e'],
+    ['Broad → exact (LLM)', d.broad_to_exact || 0, '#0284c7'],
+    ['No code → exact (LLM)', d.uncoded_to_exact || 0, '#d97706'],
+    ['LLM broad only', d.llm_broad_only || 0, '#6d28d9'],
+    ['Still not exact', Math.max(total - after - (d.llm_broad_only || 0), 0), '#cbd5e1'],
+  ];
+  document.getElementById('l-bar').innerHTML = parts.map(([l, n, c]) =>
+    `<div title="${l}: ${CTShell.fmtNum(n)}" style="width:${total ? (100 * n) / total : 0}%;background:${c}"></div>`).join('');
+  document.getElementById('l-legend').innerHTML = parts.map(([l, n, c]) =>
+    `<span><i style="background:${c}"></i>${l}: <strong>${CTShell.fmtNum(n)}</strong> (${CTShell.fmtPct(n, total)})</span>`).join('');
+
+  const top = block.llm_top_categories || { rows: [] };
+  if (charts.llm) charts.llm.destroy();
+  charts.llm = new Chart(document.getElementById('ch-llm-cat'), {
+    type: 'bar',
+    data: { labels: top.rows.map((r) => r[0]), datasets: [{ data: top.rows.map((r) => r[1]), backgroundColor: '#6d28d9', borderRadius: 3 }] },
+    options: { indexAxis: 'y', maintainAspectRatio: false, plugins: { legend: { display: false } }, scales: { x: { grid: { color: '#ece8e1' } }, y: { grid: { display: false }, ticks: { color: '#14181f', font: { size: 11 } } } } }
+  });
+
+  const ex = block.llm_examples || { rows: [] };
+  document.getElementById('tb-llm-ex').innerHTML = ex.rows.length
+    ? ex.rows.map(([nct, cond, bef, llmC, ev]) => `<tr>
+        <td class="mono"><a href="https://clinicaltrials.gov/study/${CTShell.esc(nct)}" target="_blank" rel="noopener">${CTShell.esc(nct)}</a></td>
+        <td>${CTShell.esc(cond || '—')}</td>
+        <td class="mono" style="font-size:0.78rem">${CTShell.esc(bef || 'none')}</td>
+        <td class="mono" style="font-size:0.78rem">${CTShell.esc(llmC || '').replace(/; /g, '<br>')}</td>
+        <td style="font-size:0.8rem;color:var(--ink-secondary)">“${CTShell.esc(ev || '')}”</td>
+      </tr>`).join('')
+    : '<tr><td colspan="5" class="empty-state">No LLM examples for this phase yet.</td></tr>';
+};
+
+async function loadEval() {
+  try {
+    const res = await fetch('data/eval.json', { cache: 'no-cache' });
+    EV = await res.json();
+    const h = EV.headline || {}, n = h.studies || 0;
+    document.getElementById('ev-n').textContent = CTShell.fmtNum(n);
+    document.getElementById('ev-n-sub').textContent = `of ${CTShell.fmtNum(EV.pool?.eligible)} eligible Phase 3`;
+    document.getElementById('ev-classic').textContent = CTShell.fmtPct(h.classic_exact, n);
+    document.getElementById('ev-classic-sub').textContent = `${CTShell.fmtNum(h.classic_coded)} coded (${CTShell.fmtNum(h.classic_exact)} exact)`;
+    document.getElementById('ev-llm').textContent = CTShell.fmtPct(h.llm_verified, n);
+    document.getElementById('ev-llm-sub').textContent = `${CTShell.fmtNum(h.llm_exact)} publishable as exact`;
+    document.getElementById('ev-agree').textContent = CTShell.fmtPct(h.verdicts?.agree, h.both_coded);
+    document.getElementById('ev-agree-sub').textContent = `${CTShell.fmtNum(h.both_coded)} coded by both · +${CTShell.fmtNum(h.verdicts?.chapter_only)} same chapter`;
+
+    const verdicts = [
+      ['agree', 'Agree', '#0f766e'],
+      ['chapter_only', 'Same chapter', '#0284c7'],
+      ['disagree', 'Disagree', '#b91c1c'],
+      ['llm_only', 'LLM only', '#6d28d9'],
+      ['classic_only', 'Classic only', '#d97706'],
+      ['neither', 'Neither', '#94a3b8'],
+    ];
+    const v = h.verdicts || {};
+    document.getElementById('ev-bar').innerHTML = verdicts.map(([k, l, c]) =>
+      `<div title="${l}: ${CTShell.fmtNum(v[k] || 0)}" style="width:${n ? (100 * (v[k] || 0)) / n : 0}%;background:${c}"></div>`).join('');
+    document.getElementById('ev-legend').innerHTML = verdicts.map(([k, l, c]) =>
+      `<span><i style="background:${c}"></i>${l}: <strong>${CTShell.fmtNum(v[k] || 0)}</strong> (${CTShell.fmtPct(v[k] || 0, n)})</span>`).join('');
+
+    const b = h.by_confidence || {};
+    const order = ['high', 'medium', 'low'].filter((k) => b[k]);
+    if (charts.ev) charts.ev.destroy();
+    charts.ev = new Chart(document.getElementById('ch-ev-conf'), {
+      type: 'bar',
+      data: {
+        labels: order.map((k) => `${k} (${b[k].codes} codes)`),
+        datasets: [
+          { label: 'Any classic code', data: order.map((k) => +((100 * b[k].match_any) / b[k].codes).toFixed(1)), backgroundColor: '#1e3a8a', borderRadius: 3 },
+          { label: 'Exact classic code', data: order.map((k) => +((100 * b[k].match_exact) / b[k].codes).toFixed(1)), backgroundColor: '#0f766e', borderRadius: 3 },
+        ]
+      },
+      options: { maintainAspectRatio: false, scales: { y: { max: 100, ticks: { callback: (v) => v + '%' }, grid: { color: '#ece8e1' } }, x: { grid: { display: false } } }, plugins: { legend: { position: 'bottom' } } }
+    });
+
+    const a = EV.adjudicated;
+    document.getElementById('ev-notes').innerHTML = `
+      <p><strong>Model:</strong> <code class="inline">${CTShell.esc(EV.model)}</code> · Prompt <code class="inline">${CTShell.esc(EV.prompt_version)}</code> · Snapshot <code class="inline">${CTShell.esc(EV.snapshot_run_id)}</code></p>
+      <p style="margin-top:10px">Treating exact classic codes as reference: LLM recall <strong>${h.recall_vs_exact != null ? (100 * h.recall_vs_exact).toFixed(0) + '%' : '—'}</strong>, precision <strong>${h.precision_vs_exact != null ? (100 * h.precision_vs_exact).toFixed(0) + '%' : '—'}</strong>.</p>
+      <p style="margin-top:10px">${a && a.reviewed ? `Hand adjudication on <strong>${a.reviewed}</strong> disagreements: LLM right <strong>${a.llm}</strong>, classic right <strong>${a.classic}</strong>, both defensible <strong>${a.both}</strong>, neither <strong>${a.neither}</strong>.` : 'Non-agreeing studies are queued for manual adjudication; CT.gov derived MeSH can itself be noisy.'}</p>
+    `;
+  } catch (e) {
+    document.getElementById('ev-notes').textContent = 'Could not load data/eval.json: ' + e.message;
+  }
+}
+
+document.addEventListener('DOMContentLoaded', () => {
+  const h = (window.location.hash || '').replace(/^#/, '');
+  if (h === 'llm' || h === 'eval') activatePane(h);
+});
+</script>
+</body>
+</html>
