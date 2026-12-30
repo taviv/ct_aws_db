@@ -11,55 +11,18 @@
 <meta property="og:url" content="https://trials.dagan-tech.com/dashboard_regulatory.html" />
 <script src="analytics.js" defer></script>
 <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.7/dist/chart.umd.min.js"></script>
+<link rel="stylesheet" href="theme.css" />
+<script src="shell.js"></script>
 <style>
   :root {
-    --bg: #0f1117;
-    --surface: #1a1d27;
-    --surface2: #222634;
-    --border: #2a2e3d;
-    --text: #e4e6ed;
-    --muted: #8b90a0;
-    --accent: #6c8cff;
-    --green: #34d399;
-    --yellow: #fbbf24;
-    --red: #f87171;
-    --purple: #a78bfa;
-    --cyan: #22d3ee;
+    --surface2: var(--paper-subtle);
+    --cyan: var(--cerulean);
   }
-  * { box-sizing: border-box; margin: 0; padding: 0; }
-  body {
-    font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
-    background: var(--bg);
-    color: var(--text);
-    line-height: 1.5;
-    padding: 24px 32px;
-    max-width: 1440px;
-    margin: 0 auto;
-  }
-  header {
-    display: flex;
-    justify-content: space-between;
-    align-items: baseline;
-    flex-wrap: wrap;
-    gap: 12px;
-    margin-bottom: 18px;
-    border-bottom: 1px solid var(--border);
-    padding-bottom: 14px;
-  }
-  header h1 { font-size: 24px; font-weight: 600; letter-spacing: -0.3px; }
-  nav { display: flex; gap: 6px; margin-bottom: 20px; flex-wrap: wrap; }
-  nav a {
-    color: var(--muted); text-decoration: none; font-size: 13px; font-weight: 500;
-    padding: 6px 14px; border-radius: 6px; border: 1px solid var(--border);
-    background: var(--surface); transition: all 0.15s;
-  }
-  nav a:hover { color: var(--text); border-color: var(--accent); }
-  nav a.active { color: #fff; background: var(--accent); border-color: var(--accent); }
-  .meta { color: var(--muted); font-size: 13px; }
+  .meta { color: var(--ink-muted); font-size: 13px; }
   .intro {
-    color: var(--muted); font-size: 13px; margin-bottom: 18px; max-width: 1080px;
+    color: var(--ink-secondary); font-size: 0.88rem; margin-bottom: 18px; max-width: 1080px;
   }
-  .intro strong { color: var(--text); font-weight: 600; }
+  .intro strong { color: var(--ink); font-weight: 600; }
   .filters {
     display: flex;
     flex-wrap: wrap;
@@ -67,45 +30,41 @@
     align-items: flex-end;
     background: var(--surface);
     border: 1px solid var(--border);
-    border-radius: 10px;
+    border-radius: var(--radius);
     padding: 14px 18px;
     margin-bottom: 22px;
+    box-shadow: var(--shadow-card);
   }
   .filter-group { display: flex; flex-direction: column; gap: 4px; }
   .filter-group label {
-    font-size: 11px; text-transform: uppercase; letter-spacing: 0.6px; color: var(--muted);
-  }
-  select, input[type="text"] {
-    background: var(--bg); color: var(--text); border: 1px solid var(--border);
-    border-radius: 6px; padding: 7px 11px; font-size: 13px; outline: none;
+    font-family: var(--font-mono); font-size: 0.68rem; text-transform: uppercase; letter-spacing: 0.07em; color: var(--ink-muted);
   }
   select { min-width: 148px; cursor: pointer; }
   input[type="text"] { min-width: 220px; }
-  select:hover, select:focus, input[type="text"]:hover, input[type="text"]:focus { border-color: var(--accent); }
   button.btn {
-    background: var(--accent); color: #fff; border: none; border-radius: 6px;
-    padding: 8px 16px; font-size: 13px; font-weight: 500; cursor: pointer;
+    background: var(--teal); color: #fff; border: 1px solid transparent; border-radius: 6px;
+    padding: 8px 16px; font-size: 0.82rem; font-weight: 600; cursor: pointer;
   }
-  button.btn:hover { filter: brightness(1.1); }
+  button.btn:hover { background: var(--teal-dark); }
   button.btn.secondary {
-    background: transparent; border: 1px solid var(--border); color: var(--muted);
+    background: var(--surface); border: 1px solid var(--border-strong); color: var(--ink-secondary);
   }
-  button.btn.secondary:hover { color: var(--text); border-color: var(--muted); }
+  button.btn.secondary:hover { color: var(--ink); border-color: var(--ink-secondary); background: var(--paper-subtle); }
   button.btn:disabled { opacity: 0.45; cursor: not-allowed; }
-  .status-msg { color: var(--muted); font-size: 12px; margin-left: auto; align-self: center; }
+  .status-msg { font-family: var(--font-mono); color: var(--ink-muted); font-size: 0.75rem; margin-left: auto; align-self: center; }
 
   .banner {
-    background: rgba(108, 140, 255, 0.1);
-    border: 1px solid rgba(108, 140, 255, 0.35);
-    border-radius: 10px;
-    padding: 16px 20px;
-    margin-bottom: 22px;
-    font-size: 13px;
+    background: var(--teal-soft);
+    border: 1px solid var(--teal);
+    border-radius: var(--radius);
+    padding: 14px 18px;
+    margin-bottom: 20px;
+    font-size: 0.85rem;
     display: none;
   }
-  .banner strong { color: #fff; }
+  .banner strong { color: var(--teal-dark); }
   .banner code {
-    background: rgba(0, 0, 0, 0.35); padding: 2px 6px; border-radius: 4px; font-size: 12px;
+    background: rgba(15, 118, 110, 0.12); padding: 2px 6px; border-radius: 4px; font-size: 12px; font-family: var(--font-mono);
   }
 
   .cards {
@@ -117,136 +76,110 @@
   .card {
     background: var(--surface);
     border: 1px solid var(--border);
-    border-radius: 10px;
+    border-top: 3px solid var(--teal);
+    border-radius: var(--radius);
     padding: 16px 18px;
+    box-shadow: var(--shadow-card);
   }
   .card .label {
-    font-size: 11px; text-transform: uppercase; letter-spacing: 0.6px; color: var(--muted);
+    font-size: 0.72rem; font-weight: 600; text-transform: uppercase; letter-spacing: 0.06em; color: var(--ink-muted);
     display: flex; justify-content: space-between; align-items: center; gap: 6px;
   }
-  .card .value { font-size: 26px; font-weight: 700; margin-top: 5px; letter-spacing: -0.4px; }
-  .card .sub { font-size: 12px; color: var(--muted); margin-top: 4px; }
+  .card .value { font-family: var(--font-mono); font-variant-numeric: tabular-nums; font-size: 1.7rem; font-weight: 600; margin-top: 5px; letter-spacing: -0.02em; color: var(--ink); }
+  .card .sub { font-size: 0.78rem; color: var(--ink-muted); margin-top: 4px; }
   .tag-pill {
-    font-size: 10px; padding: 1px 6px; border-radius: 4px; font-weight: 600;
-    letter-spacing: 0.3px; text-transform: uppercase;
+    font-family: var(--font-mono); font-size: 0.65rem; padding: 2px 7px; border-radius: 999px; font-weight: 600;
+    letter-spacing: 0.04em; text-transform: uppercase;
   }
-  .tag-trial { background: rgba(52, 211, 153, 0.15); color: var(--green); }
-  .tag-drug { background: rgba(167, 139, 250, 0.15); color: var(--purple); }
+  .tag-trial { background: var(--teal-soft); color: var(--teal-dark); }
+  .tag-drug { background: var(--purple-soft); color: var(--purple); }
 
-  .grid-2 {
-    display: grid;
-    grid-template-columns: 1fr 1fr;
-    gap: 18px;
-    margin-bottom: 22px;
-  }
-  @media (max-width: 980px) { .grid-2 { grid-template-columns: 1fr; } }
-
-  .panel {
-    background: var(--surface);
-    border: 1px solid var(--border);
-    border-radius: 10px;
-    padding: 18px 20px;
-    margin-bottom: 22px;
-  }
-  .grid-2 .panel { margin-bottom: 0; }
-  .panel-head {
-    display: flex; justify-content: space-between; align-items: flex-start;
-    gap: 12px; flex-wrap: wrap; margin-bottom: 12px;
-  }
-  .panel h2 { font-size: 15px; font-weight: 600; }
-  .panel .subtitle { font-size: 12px; color: var(--muted); margin-top: 2px; }
-  .chart-wrap { position: relative; height: 280px; }
-  .chart-wrap-tall { position: relative; height: 390px; }
-
-  .tabs { display: inline-flex; gap: 4px; background: var(--bg); padding: 3px; border-radius: 7px; border: 1px solid var(--border); }
+  .tabs { display: inline-flex; gap: 3px; background: var(--paper-subtle); padding: 3px; border-radius: 7px; border: 1px solid var(--border); }
   .tab-btn {
-    background: transparent; color: var(--muted); border: none; border-radius: 5px;
-    padding: 4px 10px; font-size: 12px; font-weight: 500; cursor: pointer;
+    background: transparent; color: var(--ink-secondary); border: none; border-radius: 5px;
+    padding: 5px 11px; font-size: 0.78rem; font-weight: 500; cursor: pointer;
   }
-  .tab-btn:hover { color: var(--text); }
-  .tab-btn.active { background: var(--accent); color: #fff; }
+  .tab-btn:hover { color: var(--ink); }
+  .tab-btn.active { background: var(--surface); color: var(--teal-dark); font-weight: 600; box-shadow: 0 1px 2px rgba(17,24,39,0.08); }
 
   .table-wrap { overflow-x: auto; }
-  table { width: 100%; border-collapse: collapse; font-size: 13px; }
+  table { width: 100%; border-collapse: collapse; font-size: 0.84rem; }
   th {
-    text-align: left; color: var(--muted); font-weight: 500; font-size: 11px;
-    text-transform: uppercase; letter-spacing: 0.5px;
-    padding: 9px 10px; border-bottom: 1px solid var(--border); white-space: nowrap;
+    text-align: left; color: var(--ink-muted); font-family: var(--font-mono); font-weight: 600; font-size: 0.7rem;
+    text-transform: uppercase; letter-spacing: 0.05em; background: var(--paper);
+    padding: 9px 10px; border-bottom: 1px solid var(--border-strong); white-space: nowrap;
   }
   td {
-    padding: 9px 10px; border-bottom: 1px solid var(--border); vertical-align: top;
+    padding: 9px 10px; border-bottom: 1px solid var(--paper-subtle); vertical-align: top;
   }
   tr.trial-row { cursor: pointer; transition: background 0.12s; }
-  tr.trial-row:hover td { background: rgba(108, 140, 255, 0.06); }
-  tr.trial-row.expanded td { background: rgba(108, 140, 255, 0.1); border-bottom-color: transparent; }
+  tr.trial-row:hover td { background: var(--paper-subtle); }
+  tr.trial-row.expanded td { background: var(--teal-soft); border-bottom-color: transparent; }
   tr.detail-row td {
-    background: var(--surface2); padding: 14px 18px; border-bottom: 1px solid var(--border);
+    background: var(--paper); padding: 14px 18px; border-bottom: 1px solid var(--border);
   }
   .expand-btn {
-    background: none; border: none; color: var(--muted); font: inherit;
+    background: none; border: none; color: var(--ink-muted); font: inherit;
     padding: 0 6px 0 0; cursor: pointer; display: inline-flex; align-items: center;
   }
-  .expand-btn:hover, .expand-btn:focus-visible { color: var(--accent); outline: 1px solid var(--accent); border-radius: 3px; }
-  a.ext-link { color: var(--accent); text-decoration: none; font-weight: 500; }
+  .expand-btn:hover, .expand-btn:focus-visible { color: var(--teal); outline: 1px solid var(--teal); border-radius: 3px; }
+  a.ext-link { color: var(--teal); text-decoration: none; font-weight: 500; }
   a.ext-link:hover { text-decoration: underline; }
   .title-cell { max-width: 300px; }
-  .title-text { font-size: 12px; color: var(--muted); margin-top: 2px; }
-  .sponsor-text { font-size: 11px; color: var(--muted); margin-top: 2px; }
+  .title-text { font-size: 0.78rem; color: var(--ink-secondary); margin-top: 2px; }
+  .sponsor-text { font-size: 0.74rem; color: var(--ink-muted); margin-top: 2px; }
 
   .badge {
-    display: inline-block; font-size: 11px; font-weight: 600;
-    padding: 2px 7px; border-radius: 4px; white-space: nowrap;
+    display: inline-block; font-family: var(--font-mono); font-size: 0.7rem; font-weight: 500;
+    padding: 2px 8px; border-radius: 999px; white-space: nowrap;
   }
-  .b-verified { background: rgba(52, 211, 153, 0.16); color: var(--green); }
-  .b-possible { background: rgba(251, 191, 36, 0.16); color: var(--yellow); }
-  .b-unverified { background: rgba(139, 144, 160, 0.15); color: var(--muted); }
-  .b-flag { background: rgba(248, 113, 113, 0.16); color: var(--red); font-size: 10px; margin: 2px 3px 0 0; }
-  .b-drug { background: rgba(167, 139, 250, 0.15); color: var(--purple); font-size: 10px; margin: 2px 3px 0 0; }
-  .b-yes { background: rgba(52, 211, 153, 0.16); color: var(--green); }
-  .b-no { background: rgba(248, 113, 113, 0.16); color: var(--red); }
-  .b-unclear { background: rgba(251, 191, 36, 0.16); color: var(--yellow); }
-  .rec-id { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11px; display: inline-block; margin-top: 3px; }
+  .b-verified { background: var(--teal-soft); color: var(--teal-dark); }
+  .b-possible { background: var(--amber-soft); color: var(--amber); }
+  .b-unverified { background: var(--slate-soft); color: var(--slate); }
+  .b-flag { background: var(--crimson-soft); color: var(--crimson); font-size: 0.66rem; margin: 2px 3px 0 0; }
+  .b-drug { background: var(--purple-soft); color: var(--purple); font-size: 0.66rem; margin: 2px 3px 0 0; }
+  .b-yes { background: var(--teal-soft); color: var(--teal-dark); }
+  .b-no { background: var(--crimson-soft); color: var(--crimson); }
+  .b-unclear { background: var(--amber-soft); color: var(--amber); }
+  .rec-id { font-family: var(--font-mono); font-size: 0.72rem; display: inline-block; margin-top: 3px; }
 
   .drawer-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 14px; margin-bottom: 14px; }
   .drawer-box {
-    background: var(--bg); border: 1px solid var(--border); border-radius: 8px; padding: 12px 14px;
+    background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); padding: 12px 14px;
   }
   .drawer-box h3 {
-    font-size: 12px; text-transform: uppercase; letter-spacing: 0.5px; color: var(--muted);
+    font-family: var(--font-mono); font-size: 0.7rem; text-transform: uppercase; letter-spacing: 0.06em; color: var(--ink-muted);
     margin-bottom: 6px; display: flex; justify-content: space-between; align-items: center;
   }
   .quote {
-    font-size: 12px; color: var(--text); border-left: 2px solid var(--accent);
-    padding-left: 10px; margin: 6px 0; white-space: pre-wrap;
+    font-size: 0.8rem; color: var(--ink); border-left: 2px solid var(--teal); background: var(--paper);
+    padding: 6px 10px; margin: 6px 0; white-space: pre-wrap; border-radius: 0 4px 4px 0;
   }
-  .reason { font-size: 12px; color: var(--muted); margin-top: 4px; }
-  .sub-table { width: 100%; border-collapse: collapse; font-size: 12px; margin-top: 8px; background: var(--bg); border-radius: 6px; overflow: hidden; }
-  .sub-table th { font-size: 10px; padding: 6px 8px; background: rgba(255,255,255,0.02); }
-  .sub-table td { padding: 6px 8px; border-bottom: 1px solid var(--border); }
-  .pager {
-    display: flex; justify-content: space-between; align-items: center;
-    margin-top: 14px; font-size: 12px; color: var(--muted); flex-wrap: wrap; gap: 10px;
-  }
+  .reason { font-size: 0.78rem; color: var(--ink-secondary); margin-top: 4px; }
+  .sub-table { width: 100%; border-collapse: collapse; font-size: 0.78rem; margin-top: 8px; background: var(--surface); border-radius: 6px; overflow: hidden; border: 1px solid var(--border); }
+  .sub-table th { font-size: 0.66rem; padding: 6px 8px; background: var(--paper); }
+  .sub-table td { padding: 6px 8px; border-bottom: 1px solid var(--paper-subtle); }
   .pager-btns { display: flex; gap: 8px; }
+  .panel .subtitle { font-size: 0.8rem; color: var(--ink-muted); margin-top: 2px; }
 </style>
 </head>
 <body>
+<div id="ct-shell-top"></div>
+<main class="ct-main">
 
-<header>
-  <h1>Trials → Regulatory Approvals</h1>
-  <div class="meta" id="meta-info">Loading live snapshot…</div>
-</header>
-
-<nav>
-  <a href="dashboard.html">Overview</a>
-  <a href="dashboard_duration.html">Study Duration</a>
-  <a href="dashboard_llm.html">LLM Coding</a>
-  <a href="dashboard_eval.html">Coding Eval</a>
-  <a href="dashboard_trials.html">Cancer Trials</a>
-  <a href="dashboard_burden.html">Trials vs Burden</a>
-  <a href="dashboard_regulatory.html" class="active">Trials → Approvals</a>
-  <a href="dashboard_approvals.html">Approvals → Trials</a>
-</nav>
+<div class="section-head">
+  <div>
+    <div class="section-kicker">Bidirectional Regulatory Linkage</div>
+    <h2 class="section-title">Trials → Regulatory Approvals</h2>
+  </div>
+  <div style="display:flex;align-items:center;gap:12px;flex-wrap:wrap">
+    <div class="seg-bar" role="tablist" aria-label="Linkage direction">
+      <a class="seg-btn active" href="dashboard_regulatory.html" style="text-decoration:none">Trials → Approvals (Forward)</a>
+      <a class="seg-btn" href="dashboard_approvals.html" style="text-decoration:none">Approvals → Trials (Reverse)</a>
+    </div>
+    <span class="meta" id="meta-info" style="font-family:var(--font-mono);font-size:0.75rem">Loading…</span>
+  </div>
+</div>
 
 <p class="intro">
   Starts from <strong>ClinicalTrials.gov Phase 3 &amp; Phase 2/3 trials</strong> and links forward to
@@ -488,8 +421,8 @@ function destroyChart(id) {
   if (charts[id]) { charts[id].destroy(); delete charts[id]; }
 }
 
-const CHART_TICK = { color: '#8b90a0', font: { size: 11 } };
-const CHART_GRID = { color: 'rgba(255,255,255,0.06)' };
+const CHART_TICK = { color: '#525b68', font: { size: 11 } };
+const CHART_GRID = { color: '#ece8e1' };
 
 function renderSummary(s) {
   const linked = Number(s.linked_trials || 0);
@@ -537,10 +470,10 @@ function renderAgencyChart(res) {
       indexAxis: 'y',
       responsive: true,
       maintainAspectRatio: false,
-      plugins: { legend: { position: 'bottom', labels: { color: '#e4e6ed', boxWidth: 11, font: { size: 11 } } } },
+      plugins: { legend: { position: 'bottom', labels: { color: '#14181f', boxWidth: 11, font: { size: 11 } } } },
       scales: {
         x: { stacked: true, ticks: CHART_TICK, grid: CHART_GRID },
-        y: { stacked: true, ticks: { color: '#e4e6ed', font: { size: 11 } }, grid: { display: false } },
+        y: { stacked: true, ticks: { color: '#14181f', font: { size: 11 } }, grid: { display: false } },
       },
     },
   });
@@ -568,7 +501,7 @@ function renderRightChart() {
       options: {
         responsive: true,
         maintainAspectRatio: false,
-        plugins: { legend: { position: 'bottom', labels: { color: '#e4e6ed', boxWidth: 11, font: { size: 11 } } } },
+        plugins: { legend: { position: 'bottom', labels: { color: '#14181f', boxWidth: 11, font: { size: 11 } } } },
         scales: {
           x: { stacked: true, ticks: CHART_TICK, grid: { display: false } },
           y: { stacked: true, ticks: CHART_TICK, grid: CHART_GRID },
@@ -596,7 +529,7 @@ function renderRightChart() {
         plugins: { legend: { display: false } },
         scales: {
           x: { ticks: CHART_TICK, grid: CHART_GRID },
-          y: { ticks: { color: '#e4e6ed', font: { size: 11 } }, grid: { display: false } },
+          y: { ticks: { color: '#14181f', font: { size: 11 } }, grid: { display: false } },
         },
       },
     });
@@ -617,7 +550,7 @@ function renderRightChart() {
         plugins: { legend: { display: false } },
         scales: {
           x: { ticks: CHART_TICK, grid: CHART_GRID },
-          y: { ticks: { color: '#e4e6ed', font: { size: 11 } }, grid: { display: false } },
+          y: { ticks: { color: '#14181f', font: { size: 11 } }, grid: { display: false } },
         },
       },
     });
@@ -1073,7 +1006,15 @@ async function init() {
   await applyFilters(true);
 }
 
+CTShell.renderShell({
+  activeTab: 'regulatory',
+  title: 'Regulatory Approvals',
+  subtitle: 'Phase 3 trial-to-approval linkage across FDA, EMA, and Health Canada (strictly separated from drug-level approvals)'
+});
+CTShell.applyChartDefaults();
 init();
 </script>
+</main>
+<div id="ct-shell-footer"></div>
 </body>
 </html>
